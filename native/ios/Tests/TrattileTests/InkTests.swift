@@ -96,6 +96,75 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(try InkSnapshot.restore(page: page, data: data).strokeCount, 0)
     }
 
+    @MainActor func testPenDeliveryOrderingAndRequestCutoff() {
+        let editor = InkCanvas(page: page)
+        editor.penBegan()
+        editor.finish { result in
+            guard case .failure(.activeInput) = result else { return XCTFail("Active contact was delivered") }
+        }
+        editor.penEnded(cancelled: false)
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        XCTAssertTrue(editor.state.isSettling)
+        var results: [Int] = []
+        editor.finish { results.append((try? $0.get().strokeCount) ?? -1) }
+        editor.undo { result in
+            guard case .failure(.busy) = result else { return XCTFail("Unexpected command overlap") }
+        }
+        XCTAssertTrue(results.isEmpty)
+        let first = line()
+        editor.drawingChanged(PKDrawing(strokes: [first]))
+        XCTAssertTrue(results.isEmpty)
+        let both = PKDrawing(strokes: [first, line(y: 500)])
+        editor.drawingChanged(both)
+        editor.drawingChanged(both)
+        XCTAssertEqual(results, [2])
+        XCTAssertFalse(editor.state.isSettling)
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 1) }
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 0) }
+    }
+
+    @MainActor func testDrawingBeforeEndCancellationAndLateCallback() {
+        let editor = InkCanvas(page: page)
+        let drawing = PKDrawing(strokes: [line()])
+        editor.penBegan()
+        editor.drawingChanged(drawing)
+        XCTAssertTrue(editor.state.isDrawing)
+        XCTAssertEqual(editor.committed.strokeCount, 0)
+        editor.cancelInput()
+        editor.drawingChanged(drawing)
+        XCTAssertFalse(editor.state.isDrawing)
+        XCTAssertEqual(editor.committed.strokeCount, 0)
+        editor.penBegan()
+        editor.drawingChanged(drawing)
+        editor.penEnded(cancelled: false)
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+        XCTAssertEqual(editor.committed.revision, 1)
+    }
+
+    @MainActor func testCoalescedAppendsAndDetachDoNotCrossSessions() {
+        let editor = InkCanvas(page: page)
+        for _ in 0..<2 {
+            editor.penBegan()
+            editor.penEnded(cancelled: false)
+        }
+        editor.drawingChanged(PKDrawing(strokes: [line(), line(y: 140)]))
+        XCTAssertEqual(editor.committed.revision, 2)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 240))
+        window.addSubview(editor)
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        var interruptions = 0
+        editor.finish { response in
+            if case .failure(.interrupted) = response { interruptions += 1 }
+        }
+        editor.removeFromSuperview()
+        editor.drawingChanged(PKDrawing(strokes: [line(), line(), line()]))
+        XCTAssertEqual(interruptions, 1)
+        XCTAssertEqual(editor.committed.strokeCount, 2)
+        XCTAssertTrue(editor.state.interrupted)
+    }
+
     @MainActor func testEraserAndCanvasHistory() throws {
         let path = CGMutablePath()
         path.move(to: CGPoint(x: 1455, y: 210))

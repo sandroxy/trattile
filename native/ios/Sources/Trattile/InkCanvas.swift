@@ -5,13 +5,31 @@ private final class WritingSurface: PKCanvasView {
     override var undoManager: UndoManager? { nil }
 }
 
+@MainActor private final class PenEvents: NSObject, PKCanvasViewDelegate {
+    weak var editor: InkCanvas?
+
+    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+        editor?.penBegan()
+    }
+
+    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        editor?.penEnded(cancelled: canvasView.drawingGestureRecognizer.state == .cancelled)
+    }
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        editor?.drawingChanged(canvasView.drawing)
+    }
+}
+
 /// A transparent, aspect-fit editor for one page. Mount a new editor for each working copy.
-@MainActor public final class InkCanvas: UIView, PKCanvasViewDelegate {
+@MainActor public final class InkCanvas: UIView {
     public typealias Completion = (Result<InkSnapshot, InkFailure>) -> Void
 
     private let surface = WritingSurface()
     private let eraser = StrokeEraser()
     private var history: InkHistory
+    private let events = PenEvents()
+    private var observed: PKDrawing?
     private var released = 0
     private var contact = false
     private var interrupted = false
@@ -47,7 +65,8 @@ private final class WritingSurface: PKCanvasView {
         surface.contentInsetAdjustmentBehavior = .never
         surface.drawing = initial.drawing
         if #available(iOS 17.0, *) { surface.maximumSupportedContentVersion = .version1 }
-        surface.delegate = self
+        events.editor = self
+        surface.delegate = events
         surface.drawingGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
         eraser.onBegin = { [weak self] in self?.notify() }
         eraser.onEnd = { [weak self] path in self?.erase(path) }
@@ -75,11 +94,7 @@ private final class WritingSurface: PKCanvasView {
     public override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil && window != nil {
             cancelInput()
-            if released != 0 {
-                interrupted = true
-                released = 0
-                fail()
-            }
+            if released != 0 { fail() }
         }
         super.willMove(toWindow: newWindow)
     }
@@ -101,41 +116,60 @@ private final class WritingSurface: PKCanvasView {
         eraser.stylusOnly = stylusOnly
     }
 
-    public func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        guard canvasView === surface, !interrupted else { return }
+    func penBegan() {
+        guard !interrupted, !contact else { return }
         contact = true
         notify()
     }
 
-    public func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        guard canvasView === surface, contact else { return }
+    func penEnded(cancelled: Bool) {
+        guard contact else { return }
         contact = false
-        if !cancelling && surface.drawingGestureRecognizer.state != .cancelled { released += 1 }
+        if cancelled || cancelling {
+            // There can be a drawing notification before a cancelled gesture ends.
+            if released == 0, observed != nil {
+                observed = nil
+                surface.drawing = committed.drawing
+            }
+        } else {
+            released += 1
+        }
         reconcile()
     }
 
-    public func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard canvasView === surface, !interrupted else { return }
+    func drawingChanged(_ drawing: PKDrawing) {
+        guard !interrupted else { return }
+        let extra = drawing.strokes.count - committed.strokeCount
+        guard extra > 0 else { return } // Initial load and application-initiated edits.
+        guard contact || released > 0 else {
+            // A late notification after cancellation cannot become the next gesture's ink.
+            surface.drawing = committed.drawing
+            return
+        }
+        guard extra <= released + (contact ? 1 : 0) else {
+            fail()
+            return
+        }
+        observed = drawing
         reconcile()
     }
 
     @objc private func gestureChanged(_ recognizer: UIGestureRecognizer) {
-        if recognizer.state == .cancelled && contact {
-            contact = false
-            reconcile()
-        }
+        if recognizer.state == .cancelled { penEnded(cancelled: true) }
     }
 
-    // A tool-end event does not prove a PencilKit update. Count only confirmed appends.
+    // Confirm only pen appends seen in drawingDidChange. Tool-end and the drawing
+    // notification may arrive in either order. A single notification may cover several pens.
     private func reconcile() {
-        if released > 0 {
-            let strokes = surface.drawing.strokes
+        if released > 0, let drawing = observed {
+            let strokes = drawing.strokes
             var count = committed.strokeCount
             while released > 0 && count < strokes.count {
                 count += 1
                 released -= 1
                 history.replace(PKDrawing(strokes: Array(strokes.prefix(count))))
             }
+            if count == strokes.count { observed = nil }
         }
         settle()
     }
@@ -147,9 +181,8 @@ private final class WritingSurface: PKCanvasView {
         cancelling = true
         surface.drawingGestureRecognizer.isEnabled = false
         surface.drawingGestureRecognizer.isEnabled = true
-        contact = false
+        penEnded(cancelled: true)
         cancelling = false
-        reconcile()
     }
 
     /// Completes once on the main thread. May call the closure synchronously.
@@ -212,6 +245,8 @@ private final class WritingSurface: PKCanvasView {
 
     private func fail() {
         interrupted = true
+        contact = false
+        observed = nil
         released = 0
         timeout?.cancel()
         timeout = nil

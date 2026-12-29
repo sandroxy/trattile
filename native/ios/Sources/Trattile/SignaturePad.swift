@@ -1,0 +1,146 @@
+import UIKit
+
+/// Optional signing UI. Place inside the host's safe area and remove it after acceptance or cancellation.
+@MainActor public final class SignaturePad: UIView {
+    public let canvas: InkCanvas
+    /// Success contains an immutable working copy. The host owns image encoding, storage and dismissal.
+    public var onFinish: InkCanvas.Completion?
+    public var onCancel: (() -> Void)?
+
+    private let paper = UIView()
+    private let guide = CAShapeLayer()
+    private let header = UIStackView()
+    private let actions = UIStackView()
+    private let hint = UILabel()
+    private let done = UIButton(type: .system)
+    private let undo = UIButton(type: .system)
+    private let redo = UIButton(type: .system)
+    private let clear = UIButton(type: .system)
+    private var working = false
+    private var cancelled = false
+
+    public convenience init(page: InkPage) { self.init(initial: InkSnapshot(page: page)) }
+
+    public init(initial: InkSnapshot) {
+        canvas = InkCanvas(initial: initial)
+        super.init(frame: .zero)
+        backgroundColor = .systemGroupedBackground
+        let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
+        func text(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+        let cancel = UIButton(type: .system)
+        func configure(_ button: UIButton, _ title: String, _ id: String, _ action: Selector) {
+            button.setTitle(title, for: .normal)
+            button.accessibilityIdentifier = "trattile." + id
+            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.titleLabel?.adjustsFontSizeToFitWidth = true
+            button.titleLabel?.minimumScaleFactor = 0.72
+            button.addTarget(self, action: action, for: .touchUpInside)
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        }
+        configure(cancel, text("Cancel", "取消"), "cancel", #selector(discard))
+        configure(done, text("Done", "完成"), "done", #selector(submit))
+        configure(undo, text("Undo", "撤销"), "undo", #selector(undoEdit))
+        configure(redo, text("Redo", "重做"), "redo", #selector(redoEdit))
+        configure(clear, text("Clear", "清空"), "clear", #selector(clearInk))
+        clear.tintColor = .systemRed
+        done.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        let title = UILabel()
+        title.text = text("Signature", "签名")
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.textAlignment = .center
+        title.adjustsFontSizeToFitWidth = true
+        title.accessibilityTraits = .header
+        cancel.contentHorizontalAlignment = .leading
+        done.contentHorizontalAlignment = .trailing
+        for stack in [header, actions] {
+            stack.distribution = .fillEqually
+            stack.axis = .horizontal
+            addSubview(stack)
+        }
+        [cancel, title, done].forEach(header.addArrangedSubview)
+        [undo, redo, clear].forEach(actions.addArrangedSubview)
+        hint.font = .preferredFont(forTextStyle: .subheadline)
+        hint.textColor = .secondaryLabel
+        hint.textAlignment = .center
+        hint.text = text("Sign above the line with your finger or pen", "请用手指或手写笔在横线上方签名")
+        hint.adjustsFontSizeToFitWidth = true
+        addSubview(hint)
+        addSubview(paper)
+        paper.backgroundColor = .white
+        paper.layer.cornerRadius = 14
+        paper.layer.cornerCurve = .continuous
+        paper.layer.borderWidth = 1
+        guide.strokeColor = UIColor(white: 0.77, alpha: 1).cgColor
+        guide.lineDashPattern = [5, 5]
+        paper.layer.addSublayer(guide)
+        paper.addSubview(canvas)
+        canvas.accessibilityIdentifier = "trattile.canvas"
+        canvas.accessibilityLabel = text("Signature area", "签名区域")
+        canvas.tool = try! InkTool(penWidth: min(256, max(0.5, CGFloat(initial.page.width) / 142)))
+        canvas.onStateChange = { [weak self] _ in self?.refresh() }
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let compact = bounds.height < 420
+        let inset: CGFloat = compact ? 12 : 20
+        let w = max(1, bounds.width - inset * 2)
+        let h = max(1, bounds.height - (compact ? 100 : 182))
+        let page = canvas.committed.page.rect
+        let scale = min(w / page.width, h / page.height)
+        let size = CGSize(width: page.width * scale, height: page.height * scale)
+        let top = compact ? CGFloat(50) : max(74, (bounds.height - size.height - 56) * 0.42)
+        header.frame = CGRect(x: inset, y: 0, width: w, height: 48)
+        paper.frame = CGRect(x: (bounds.width - size.width) / 2, y: top, width: size.width, height: size.height)
+        paper.layer.borderColor = UIColor.separator.cgColor
+        let line = CGMutablePath()
+        line.move(to: CGPoint(x: size.width * 0.08, y: size.height * 0.78))
+        line.addLine(to: CGPoint(x: size.width * 0.92, y: size.height * 0.78))
+        guide.path = line
+        canvas.frame = paper.bounds
+        actions.frame = CGRect(x: paper.frame.minX, y: paper.frame.maxY + (compact ? 0 : 8),
+                               width: size.width, height: 48)
+        hint.isHidden = compact
+        hint.frame = CGRect(x: inset, y: actions.frame.maxY + 12, width: w, height: 24)
+    }
+
+    private func refresh() {
+        let state = canvas.state
+        let enabled = !working && !cancelled && !state.interrupted && !state.isDrawing
+        done.isEnabled = enabled && (state.strokeCount > 0 || state.isSettling)
+        undo.isEnabled = enabled && (state.canUndo || state.isSettling)
+        redo.isEnabled = enabled && state.canRedo && !state.isSettling
+        clear.isEnabled = done.isEnabled
+    }
+
+    @objc private func discard() {
+        guard !cancelled else { return }
+        cancelled = true
+        canvas.cancelInput()
+        refresh()
+        onCancel?()
+    }
+
+    @objc private func submit() { performEdit(deliver: true, canvas.finish) }
+    @objc private func undoEdit() { performEdit(deliver: false, canvas.undo) }
+    @objc private func redoEdit() { performEdit(deliver: false, canvas.redo) }
+    @objc private func clearInk() { performEdit(deliver: false, canvas.clear) }
+
+    private func performEdit(deliver: Bool, _ edit: (@escaping InkCanvas.Completion) -> Void) {
+        guard !working, !cancelled else { return }
+        working = true
+        refresh()
+        edit { [weak self] result in
+            guard let self, !self.cancelled else { return }
+            self.working = false
+            self.refresh()
+            if case .failure = result { self.onFinish?(result) }
+            else if deliver { self.onFinish?(result) }
+        }
+    }
+}

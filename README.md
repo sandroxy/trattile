@@ -15,6 +15,8 @@ val page = InkPage("slides/3", "document-1", 1920, 1080)
 val editor = InkCanvas(context, page)
 editor.tool = InkTool.Pen(width = 10f)
 container.addView(editor, -1, -1)
+
+// In your confirmation button handler
 editor.finish { result ->
     result.onSuccess { snapshot ->
         // Send this immutable snapshot to a worker for rendering.
@@ -33,6 +35,8 @@ editor.tool = try InkTool(penWidth: 10)
 editor.frame = container.bounds
 editor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 container.addSubview(editor)
+
+// In your confirmation button handler
 editor.finish { result in
     switch result {
     case .success(let snapshot): renderOnWorker(snapshot)
@@ -40,6 +44,36 @@ editor.finish { result in
     }
 }
 ```
+
+## 使用签名面板
+
+表单可以直接使用 `SignaturePad`。将它放入安全区内可用的矩形区域，给 Android 视图明确的宽高或使用 `MATCH_PARENT`。页面宽高比决定白纸的形状。面板接管画布的状态回调，提供完成、取消、撤销、重做和清空。需要自定义工具栏时可直接使用 `InkCanvas`。
+
+```kotlin
+val pad = SignaturePad(context, InkPage("receipt", "1", 1080, 540))
+pad.onCancel = { container.removeView(pad) }
+pad.onFinish = { result ->
+    result.onSuccess { snapshot ->
+        // On a worker, encode snapshot.png(720, 240, InkCrop.INK, 12).
+        acceptSignature(snapshot)
+    }.onFailure { error -> showError(error) }
+}
+container.addView(pad, -1, -1)
+```
+
+```swift
+let pad = SignaturePad(page: try InkPage(id: "receipt", contentRevision: "1", width: 1080, height: 540))
+pad.frame = container.bounds
+pad.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+pad.onCancel = { [weak pad] in pad?.removeFromSuperview() }
+pad.onFinish = { result in
+    // On a worker, encode try snapshot.png(width: 720, height: 240, crop: .ink, padding: 12).
+    handleSignature(result)
+}
+container.addSubview(pad)
+```
+
+示例中的错误展示和业务接收函数由应用实现。续写时用已经校验的快照构造面板。处理成功后移除面板。取消或编码失败时保留原稿。
 
 ## 编辑与交付
 

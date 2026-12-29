@@ -15,6 +15,8 @@ val page = InkPage("slides/3", "document-1", 1920, 1080)
 val editor = InkCanvas(context, page)
 editor.tool = InkTool.Pen(width = 10f)
 container.addView(editor, -1, -1)
+
+// In your confirmation button handler
 editor.finish { result ->
     result.onSuccess { snapshot ->
         // Send this immutable snapshot to a worker for rendering.
@@ -33,6 +35,8 @@ editor.tool = try InkTool(penWidth: 10)
 editor.frame = container.bounds
 editor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 container.addSubview(editor)
+
+// In your confirmation button handler
 editor.finish { result in
     switch result {
     case .success(let snapshot): renderOnWorker(snapshot)
@@ -40,6 +44,36 @@ editor.finish { result in
     }
 }
 ```
+
+## Use the signature pad
+
+Mount `SignaturePad` inside your safe area. Give it explicit dimensions or `MATCH_PARENT` on Android. The page aspect ratio determines the paper shape. The pad uses the canvas state callback to drive Done, Cancel, Undo, Redo and Clear. Use `InkCanvas` directly for a custom toolbar.
+
+```kotlin
+val pad = SignaturePad(context, InkPage("receipt", "1", 1080, 540))
+pad.onCancel = { container.removeView(pad) }
+pad.onFinish = { result ->
+    result.onSuccess { snapshot ->
+        // On a worker, encode snapshot.png(720, 240, InkCrop.INK, 12).
+        acceptSignature(snapshot)
+    }.onFailure { error -> showError(error) }
+}
+container.addView(pad, -1, -1)
+```
+
+```swift
+let pad = SignaturePad(page: try InkPage(id: "receipt", contentRevision: "1", width: 1080, height: 540))
+pad.frame = container.bounds
+pad.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+pad.onCancel = { [weak pad] in pad?.removeFromSuperview() }
+pad.onFinish = { result in
+    // On a worker, encode try snapshot.png(width: 720, height: 240, crop: .ink, padding: 12).
+    handleSignature(result)
+}
+container.addSubview(pad)
+```
+
+The app implements error presentation and acceptance functions. Pass a restored snapshot to the pad to resume editing. Remove the pad after acceptance. Keep the previous version on cancellation or encoding failure.
 
 ## Editing and delivery
 

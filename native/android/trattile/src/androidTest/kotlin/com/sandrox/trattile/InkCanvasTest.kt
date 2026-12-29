@@ -175,6 +175,50 @@ class InkCanvasTest {
         assertEquals(0, complete(editor::undo).strokeCount)
     }
 
+    @Test fun batchedMovesAndSystemCancellationRespectInputPolicy() = editing {
+        ui {
+            editor.stylusOnly = true
+            val now = SystemClock.uptimeMillis()
+            val finger = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 200f, 100f, 0)
+            assertFalse(editor.dispatchTouchEvent(finger))
+            finger.recycle()
+            editor.stylusOnly = false
+            touch(MotionEvent.ACTION_DOWN, 120f, 30f)
+            val history = MotionEvent.obtain(began, began + 6, MotionEvent.ACTION_MOVE, 170f, 80f, 0)
+            history.addBatch(began + 12, 270f, 100f, 1f, 1f, 0)
+            editor.dispatchTouchEvent(history)
+            history.recycle()
+            touch(MotionEvent.ACTION_UP, 300f, 130f)
+        }
+        val confirmed = complete(editor::finish)
+        assertEquals(4, confirmed.strokes.single().inputs.size)
+        ui {
+            touch(MotionEvent.ACTION_DOWN, 60f, 60f)
+            touch(MotionEvent.ACTION_MOVE, 135f, 70f)
+            touch(MotionEvent.ACTION_CANCEL, 220f, 180f)
+        }
+        assertSame(confirmed, complete(editor::finish))
+    }
+
+    @Test fun historyHasABoundedDepthAndBranchingDoesNotMutateOutput() = editing {
+        val saved = complete { done ->
+            repeat(80) { i -> line(50f + i * 8, 120f) }
+            editor.finish(done)
+        }
+        ui {
+            repeat(70) { editor.undo { it.getOrThrow() } }
+            assertEquals(16, editor.committed.strokeCount)
+            assertFalse(editor.state.canUndo)
+            assertTrue(editor.state.canRedo)
+            line(80f, 220f)
+            assertFalse(editor.state.canRedo)
+            assertEquals(17, editor.committed.strokeCount)
+        }
+        assertEquals(80, saved.strokeCount)
+        val draft = saved.draft()
+        assertTrue(saved.render(960, 540).sameAs(InkSnapshot.restore(page, draft).render(960, 540)))
+    }
+
     @Test fun repeatedPageChanges() = editing {
         repeat(12) { index ->
             val snapshot = complete {
