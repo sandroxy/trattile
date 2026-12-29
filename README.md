@@ -1,0 +1,51 @@
+# Trattile
+
+[English](README-EN.md) · [开发与验证](DEVELOPMENT.md)
+
+Trattile 为 Android 和 iOS 提供原生手写画布。可以在空白页签名，也可以在图片、文档或幻灯片上放置透明批注层。宿主掌握页面、背景、存储和业务确认。
+
+## 从源码接入
+
+当前为开发版本。Android 工程配置最低 API 23，使用 SDK 36 编译。iOS 工程配置最低 iOS 15。最低版本声明不代表已在对应设备上验收。
+
+Android 在宿主的 settings.gradle 加入 `includeBuild("../trattile/native/android")`，配置 Google Maven 与 Maven Central，在应用模块加入 `implementation("io.github.sandroxy:trattile:0.1.0")`。使用 Kotlin 并导入 `com.sandrox.trattile.*`。
+
+```kotlin
+val page = InkPage("slides/3", "document-1", 1920, 1080)
+val editor = InkCanvas(context, page)
+editor.tool = InkTool.Pen(width = 10f)
+container.addView(editor, -1, -1)
+editor.finish { result ->
+    result.onSuccess { snapshot ->
+        // Send this immutable snapshot to a worker for rendering.
+    }.onFailure { error -> showError(error) }
+}
+```
+
+iOS 在 Xcode 中加入仓库根目录的本地 Swift 包，链接 Trattile。
+
+```swift
+import Trattile
+
+let page = try InkPage(id: "slides/3", contentRevision: "document-1", width: 1920, height: 1080)
+let editor = InkCanvas(page: page)
+editor.tool = try InkTool(penWidth: 10)
+editor.frame = container.bounds
+editor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+container.addSubview(editor)
+editor.finish { result in
+    switch result {
+    case .success(let snapshot): renderOnWorker(snapshot)
+    case .failure(let error): showError(error)
+    }
+}
+```
+
+## 编辑与交付
+
+- 每个编辑器绑定一页。尺寸和笔宽使用页面逻辑单位。画布居中等比适配，宿主对底图和画布一起做缩放、平移或旋转。换内容时更换内容修订标识。
+- 主线程操作画布。默认接受手指或笔，`stylusOnly` 限制笔输入。可选整笔橡皮，`undo`、`redo`、`clear` 支持当前会话最近 64 次编辑。取消整次编辑时丢弃工作副本。用 `state` 和 `onStateChange` 更新操作入口。
+- 用户点完成、切页或关闭时调用 `finish`，等待成功再离开。回调可能同步执行。接触中拒绝完成，已抬手的笔等待确认。忙碌时请等待前一请求，中断后应保留原稿并提示重试。`committed` 仅供查看最近确认版本。
+- 对同一份快照在后台调用 `png` 或 `draft`。整页默认透明，签名可用 `InkCrop.INK` 或 `.ink` 裁切。输出宽、高和四边留白以像素计，居中等比，每边上限 8192，总量上限 1200 万像素。空页可导出透明整页，裁签名时返回无墨迹错误。
+- `InkSnapshot.restore` 核对页标识、内容修订和尺寸。草稿仅供同平台可信来源续写，可能含笔迹样本和时间信息。上限 16 MiB、4096 笔，Android 另限 40 万采样。恢复后重新开始撤销历史。业务上传若只需成品，请仅使用 PNG。
+- 库不自动保存、联网或认证签名。两端原生笔形、触笔响应和橡皮命中边缘可能略有差异。真机手感、低版本覆盖及正式制品消费仍需验收。

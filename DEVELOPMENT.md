@@ -1,0 +1,26 @@
+# Development
+
+The SDK lives in native/android/trattile and native/ios/Sources/Trattile. The root plugin.json holds the source version. Swift Package Manager resolves the source checkout directly. No published package is implied by this version.
+
+## Ownership
+
+- An InkCanvas is a main-thread working copy for a fixed page and content revision. Size changes adjust its fit. The host owns navigation and applies the same presentation transform to underlying content and ink.
+- Android uses AndroidX Ink's InProgressStroke, brush geometry and canvas renderer with separate display lists for live and committed strokes. A pointer release finishes the geometry synchronously. Different positions sharing one millisecond receive successive model times. These times are unsuitable for timing measurements.
+- iOS uses PencilKit with a fixed light ink appearance, counts confirmed pen appends and owns whole-stroke eraser sweeps. Never infer a successful append from tool-end alone. A pending request times out as an interruption. Discard the interrupted editor or explicitly recover its previously confirmed version.
+- History has one owner per editor. Each pen stroke and successful eraser sweep is a separate edit. A new edit branches from the current version. Clear is undoable. Reopening a draft starts a new history.
+- InkSnapshot is independent of window and viewport. Rendering clips to page bounds. An ink crop fits visible brush bounds into the requested pixel box. External images must not contain controls, helper lines, background content or private samples.
+- Draft formats are versioned, platform-local and intended for trusted app data. Checksums detect corruption. They provide no authenticity or confidentiality.
+
+## Verification
+
+Use Xcode with an iOS simulator, Android SDK 36 and JDK 17 or 21. Set ANDROID_SERIAL to the selected emulator and IOS_SIMULATOR_ID to an existing simulator UUID.
+
+```sh
+(cd native/android && ./gradlew :trattile:assembleRelease :trattile:lintDebug :trattile:connectedDebugAndroidTest)
+xcodebuild -scheme Trattile -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
+  -parallel-testing-enabled NO -derivedDataPath .build/DerivedData -jobs 2 test
+```
+
+Check the independent signature and slide consumers for immediate finish, rapid writing, cancellation, resize, detach, repeated page changes, reopening and image alignment. Exercise light and dark appearances and both supported demo languages. Validate tactile latency, stylus pressure, palm rejection and memory under sustained use on physical devices. An isolated source build does not establish binary distribution readiness.
+
+The Android Gradle wrapper is from [Gradle 8.13](https://github.com/gradle/gradle/tree/v8.13.0). See the [distribution license](third-party/gradle/LICENSE) and [notices](third-party/gradle/NOTICE). AndroidX Ink is resolved by Gradle from Google Maven. See [AndroidX Ink](https://developer.android.com/jetpack/androidx/releases/ink) and the AndroidX artifacts' Apache 2.0 notices. Apple PencilKit is supplied by the operating system.

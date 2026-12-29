@@ -1,0 +1,79 @@
+package com.sandrox.trattile
+
+import android.graphics.Matrix
+import android.view.MotionEvent
+import androidx.ink.brush.InputToolType
+import androidx.ink.strokes.ImmutableStrokeInputBatch
+import androidx.ink.strokes.InProgressStroke
+import androidx.ink.strokes.MutableStrokeInputBatch
+import androidx.ink.strokes.StrokeInput
+import kotlin.math.PI
+
+/** One captured pointer and transform. Feed batched historical samples before the current sample. */
+internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix) {
+    val pointer = start.getPointerId(0)
+    val stroke = InProgressStroke().apply { start(tool.brush()) }
+    private val fromView = Matrix(inverse)
+    private val began = start.eventTime
+    private val point = FloatArray(2)
+    private val batch = MutableStrokeInputBatch()
+    private val type = when (start.getToolType(0)) {
+        MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
+        MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> InputToolType.STYLUS
+        else -> InputToolType.TOUCH
+    }
+    private val device = start.device
+    private val source = start.source
+    private val pressure = reports(MotionEvent.AXIS_PRESSURE)
+    private val tilt = reports(MotionEvent.AXIS_TILT)
+    private val orientation = reports(MotionEvent.AXIS_ORIENTATION)
+    private var lastEventTime = -1L
+    private var lastTime = -1L
+    private var lastX = Float.NaN
+    private var lastY = Float.NaN
+
+    private fun reports(axis: Int) = type == InputToolType.STYLUS && device?.getMotionRange(axis, source) != null
+
+    fun append(event: MotionEvent, index: Int, finish: Boolean): Boolean {
+        batch.clear()
+        try {
+            for (i in 0..event.historySize) {
+                val current = i == event.historySize
+                val eventTime = (if (current) event.eventTime else event.getHistoricalEventTime(i)) - began
+                if (eventTime < 0 || eventTime < lastEventTime) continue
+                fun axis(id: Int) = if (current) event.getAxisValue(id, index)
+                    else event.getHistoricalAxisValue(id, index, i)
+                point[0] = axis(MotionEvent.AXIS_X)
+                point[1] = axis(MotionEvent.AXIS_Y)
+                fromView.mapPoints(point)
+                val x = point[0]
+                val y = point[1]
+                if (x !in -65536f..65536f || y !in -65536f..65536f || eventTime > 86400000L) return false
+                if (eventTime == lastEventTime && x == lastX && y == lastY) continue
+                // Ink can collapse different locations sampled in one millisecond into a dot.
+                // Give the model a monotonic clock while checking order against the device clock.
+                val time = maxOf(eventTime, lastTime + 1)
+                if (time > 86400000L) return false
+                batch.add(
+                    type, x, y, time,
+                    pressure = if (pressure) axis(MotionEvent.AXIS_PRESSURE).coerceIn(0f, 1f) else StrokeInput.NO_PRESSURE,
+                    tiltRadians = if (tilt) axis(MotionEvent.AXIS_TILT).coerceIn(0f, (PI / 2).toFloat()) else StrokeInput.NO_TILT,
+                    orientationRadians = if (orientation) {
+                        ((axis(MotionEvent.AXIS_ORIENTATION) + PI / 2).mod(2 * PI)).toFloat()
+                    } else StrokeInput.NO_ORIENTATION
+                )
+                lastX = x
+                lastY = y
+                lastEventTime = eventTime
+                lastTime = time
+            }
+            if (lastTime < 0) return false
+            if (!batch.isEmpty()) stroke.enqueueInputs(batch, ImmutableStrokeInputBatch.EMPTY)
+            if (finish) stroke.finishInput()
+            stroke.updateShape()
+            return true
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+    }
+}

@@ -1,0 +1,51 @@
+# Trattile
+
+[中文](README.md) · [Development and validation](DEVELOPMENT.md)
+
+Native digital ink for Android and iOS. Capture signatures on a blank page or overlay transparent ink on a host image, document or slide. Your app owns page identity, presentation, storage and business approval.
+
+## Integrate from source
+
+Development version. The Android project targets a minimum of API 23 and compiles with SDK 36. The iOS deployment target is 15. Device coverage at those minimums still needs verification.
+
+Add `includeBuild("../trattile/native/android")` in the host settings.gradle, enable Google Maven and Maven Central, then add `implementation("io.github.sandroxy:trattile:0.1.0")` to the application module. Use Kotlin and import `com.sandrox.trattile.*`.
+
+```kotlin
+val page = InkPage("slides/3", "document-1", 1920, 1080)
+val editor = InkCanvas(context, page)
+editor.tool = InkTool.Pen(width = 10f)
+container.addView(editor, -1, -1)
+editor.finish { result ->
+    result.onSuccess { snapshot ->
+        // Send this immutable snapshot to a worker for rendering.
+    }.onFailure { error -> showError(error) }
+}
+```
+
+In Xcode add the repository root as a local Swift package and link Trattile.
+
+```swift
+import Trattile
+
+let page = try InkPage(id: "slides/3", contentRevision: "document-1", width: 1920, height: 1080)
+let editor = InkCanvas(page: page)
+editor.tool = try InkTool(penWidth: 10)
+editor.frame = container.bounds
+editor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+container.addSubview(editor)
+editor.finish { result in
+    switch result {
+    case .success(let snapshot): renderOnWorker(snapshot)
+    case .failure(let error): showError(error)
+    }
+}
+```
+
+## Editing and delivery
+
+- Bind one page to each editor. Dimensions and brush widths use logical page units. The canvas centers and fits the content. Transform the background and canvas together when zooming, moving or rotating. Change the content revision when replacing the background.
+- Edit on the main thread. Finger and pen input are enabled by default. Set `stylusOnly` to restrict input. A whole-stroke eraser is available. Use `undo`, `redo` and `clear` with up to 64 edits per session. Discard a working copy to cancel editing. Drive controls from `state` and `onStateChange`.
+- Call `finish` when confirming, switching pages or closing. Wait for success before leaving. Completion can be synchronous. Live contact blocks delivery. Released strokes wait for confirmation. If busy, wait for the previous request. On interruption keep the original and offer a retry. Use `committed` only to inspect the last confirmed version.
+- Call `png` and `draft` on the same snapshot on a worker. Full-page images are transparent. Choose `InkCrop.INK` or `.ink` to crop a signature. Dimensions and padding are in pixels. Images preserve aspect ratio and center within an output of at most 8192 pixels per side and 12 million pixels total. An empty page renders transparent and an empty crop reports no ink.
+- `InkSnapshot.restore` checks page ID, content revision and size. Drafts contain private samples and timing. Use only trusted drafts from the same platform. Limits are 16 MiB and 4096 strokes, with an additional 400,000 sample limit on Android. Restoring starts fresh history. Share only PNG when the recipient needs a flat image.
+- The SDK does not persist, transmit or authenticate signatures. Native pen shapes, stylus response and eraser hit boundaries can differ. Physical feel, minimum OS coverage and final artifact consumption require separate validation.
