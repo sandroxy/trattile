@@ -97,6 +97,12 @@ Set `editor.guide` with a pen for a line, rectangle, ellipse or lasso. Drag insi
 
 Where reported by the device, hover previews the tool diameter and the primary stylus button or an inverted tip temporarily uses `shortcutEraser`. Long-press Undo or Redo to open the history slider, drag to preview, then apply or tap outside to cancel. Use `editor.enableHistorySlider(button)` on custom controls.
 
+## Temporary presentation pointers
+
+Place a transparent `InkPointer(context, page)` or `InkPointer(page: page)` over the same centered, aspect-fit content as the editor. The default red laser disappears on lift and responds to stylus hover on supported devices. Set `mode` to Android's `InkPointer.Mode.FADING` or iOS's `.fading` to draw temporary marks. They stay for 1200 ms after lift and dissolve over 600 ms.
+
+Use the main thread. Configure `stylusOnly`, opaque `colorArgb` and `holdMillis` (0 through 10000). Changing modes, resizing or detaching clears the pointer. Call `clear()` when hiding or replacing the page or transferring input between the editor and the overlay. At most 12 released segments are retained. Long traces split every 8192 points. Pointer activity never enters history, drafts, exported images or replay.
+
 ## Editing and delivery
 
 - Bind one page to each editor. Dimensions and brush widths use logical page units. The canvas centers and fits the content. Transform the background and canvas together when zooming, moving or rotating. Change the content revision when replacing the background.

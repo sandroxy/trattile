@@ -85,6 +85,54 @@ class InkCanvasTest {
         touch(MotionEvent.ACTION_UP, endX, endY)
     }
 
+    @Test fun laserAndFadingInkAreTemporaryAndIndependent() = editing {
+        lateinit var pointer: InkPointer
+        val image = Bitmap.createBitmap(480, 480, Bitmap.Config.ARGB_8888)
+        fun ink(x: Int, y: Int): Int {
+            image.eraseColor(0)
+            pointer.draw(Canvas(image))
+            return Color.alpha(image.getPixel(x, y))
+        }
+        fun send(action: Int, x: Float, y: Float = 220f): Boolean {
+            val event = MotionEvent.obtain(10L, 15L, action, x, y, 0)
+            return try { pointer.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        ui {
+            pointer = InkPointer(root.context, page)
+            root.addView(pointer, 480, 480)
+            pointer.layout(0, 0, 480, 480)
+            assertFalse(send(MotionEvent.ACTION_DOWN, 12f, 15f))
+            pointer.stylusOnly = true
+            assertFalse(send(MotionEvent.ACTION_DOWN, 120f))
+            pointer.stylusOnly = false
+            assertTrue(send(MotionEvent.ACTION_DOWN, 120f))
+            assertEquals(255, ink(120, 220))
+            send(MotionEvent.ACTION_MOVE, 330f)
+            assertEquals(0, ink(120, 220))
+            send(MotionEvent.ACTION_UP, 330f)
+            assertEquals(0, ink(330, 220))
+            pointer.mode = InkPointer.Mode.FADING
+            pointer.holdMillis = 0
+            send(MotionEvent.ACTION_DOWN, 100f)
+            send(MotionEvent.ACTION_UP, 340f)
+            assertTrue(ink(220, 220) > 0)
+        }
+        SystemClock.sleep(650)
+        ui {
+            assertEquals(0, ink(220, 220))
+            send(MotionEvent.ACTION_DOWN, 220f)
+            send(MotionEvent.ACTION_CANCEL, 220f)
+            assertEquals(0, ink(220, 220))
+            send(MotionEvent.ACTION_DOWN, 220f)
+            send(MotionEvent.ACTION_UP, 220f)
+            assertTrue(ink(220, 220) > 0)
+            root.removeView(pointer)
+            assertEquals(0, ink(220, 220))
+            assertFalse(editor.state.canUndo)
+        }
+        assertEquals(0, complete(editor::finish).strokeCount)
+    }
+
     @Test fun immediateFinishIndependentHistoryAndRestore() = editing {
         val pair = complete { done ->
             line(100f, 90f)

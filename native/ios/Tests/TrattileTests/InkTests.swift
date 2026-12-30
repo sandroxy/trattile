@@ -83,6 +83,38 @@ final class InkTests: XCTestCase {
         }
     }
 
+    @MainActor func testTransientLaserAndFadingInk() async throws {
+        let pointer = InkPointer(page: page)
+        pointer.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+        pointer.layoutIfNeeded()
+        XCTAssertFalse(pointer.point(inside: CGPoint(x: 80, y: 16), with: nil))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(bounds: pointer.bounds, format: format)
+        func ink() throws -> CGRect {
+            try bounds(XCTUnwrap(renderer.image { _ in pointer.draw(pointer.bounds) }.cgImage))
+        }
+        pointer.begin(CGPoint(x: 40, y: 160))
+        XCTAssertEqual(try ink().midX, 40, accuracy: 1)
+        pointer.append(CGPoint(x: 250, y: 160))
+        XCTAssertEqual(try ink().midX, 250, accuracy: 1)
+        pointer.end()
+        XCTAssertTrue(try ink().isNull)
+        pointer.mode = .fading
+        pointer.holdMillis = 0
+        pointer.begin(CGPoint(x: 40, y: 160))
+        pointer.append(CGPoint(x: 250, y: 160))
+        pointer.end()
+        XCTAssertGreaterThan(try ink().width, 210)
+        try await Task.sleep(nanoseconds: 650_000_000)
+        XCTAssertTrue(try ink().isNull)
+        pointer.begin(CGPoint(x: 40, y: 160))
+        pointer.end()
+        XCTAssertFalse(try ink().isNull)
+        pointer.isHidden = true
+        XCTAssertTrue(try ink().isNull)
+    }
+
     func testValidationAndEmptyPage() throws {
         let empty = InkSnapshot(page: page)
         XCTAssertNil(empty.inkBounds)

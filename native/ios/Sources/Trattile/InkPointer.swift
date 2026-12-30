@@ -1,0 +1,195 @@
+import UIKit
+
+/// Transient overlay. Mount over an aspect-fit page. No connection to an editor or a snapshot.
+@MainActor public final class InkPointer: UIView {
+    public enum Mode { case laser, fading }
+    public let page: InkPage
+    public var mode: Mode = .laser { didSet { if oldValue != mode { clear() } } }
+    public var stylusOnly = false { didSet { if oldValue != stylusOnly { clear() } } }
+    /// Opaque sRGB color.
+    public var colorArgb: UInt32 = 0xffff304b {
+        willSet { precondition(newValue >> 24 == 255) }
+        didSet { setNeedsDisplay() }
+    }
+    /// Hold time after lifting fading ink, before its 600 ms dissolve.
+    public var holdMillis = 1200 { willSet { precondition((0...10000).contains(newValue)) } }
+
+    private final class Trace {
+        let start: CGPoint
+        let path = UIBezierPath()
+        var count = 1
+        var fadeAt: TimeInterval = 0
+        init(_ point: CGPoint) {
+            start = point
+            path.move(to: point)
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+        }
+    }
+
+    private var active: UITouch?
+    private var spot: CGPoint?
+    private var trace: Trace?
+    private var fading = [Trace]()
+    private var wake: Timer?
+    private var area = CGRect.zero
+    private var color: UIColor {
+        UIColor(red: CGFloat((colorArgb >> 16) & 255) / 255, green: CGFloat((colorArgb >> 8) & 255) / 255,
+                blue: CGFloat(colorArgb & 255) / 255, alpha: 1)
+    }
+
+    public init(page: InkPage) {
+        self.page = page
+        super.init(frame: .zero)
+        isOpaque = false
+        isMultipleTouchEnabled = true
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
+        hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        addGestureRecognizer(hover)
+        NotificationCenter.default.addObserver(self, selector: #selector(clear),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = min(bounds.width / page.rect.width, bounds.height / page.rect.height)
+        let size = CGSize(width: page.rect.width * scale, height: page.rect.height * scale)
+        let fit = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                         width: size.width, height: size.height)
+        if fit != area { area = fit; clear() }
+    }
+
+    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        area.contains(point)
+    }
+
+    public override var isHidden: Bool { didSet { if isHidden { clear() } } }
+    public override var isUserInteractionEnabled: Bool { didSet { if !isUserInteractionEnabled { clear() } } }
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { clear() }
+    }
+
+    /// Discard live and fading input. Subsequent moves cannot resurrect a cancelled gesture.
+    @objc public func clear() {
+        wake?.invalidate()
+        wake = nil
+        fading.removeAll()
+        cancelContact()
+    }
+
+    private func cancelContact() {
+        active = nil
+        trace = nil
+        spot = nil
+        setNeedsDisplay()
+    }
+
+    @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+        guard mode == .laser, active == nil else { return }
+        spot = gesture.state == .began || gesture.state == .changed ? gesture.location(in: self) : nil
+        setNeedsDisplay()
+    }
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let pencil = touches.first { $0.type == .pencil }
+        guard let touch = pencil ?? touches.first, !stylusOnly || pencil != nil,
+              active == nil || (pencil != nil && active?.type != .pencil) else { return }
+        active = touch
+        begin(touch.preciseLocation(in: self))
+    }
+
+    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let active, touches.contains(active) else { return }
+        for sample in event?.coalescedTouches(for: active) ?? [active] {
+            append(sample.preciseLocation(in: self))
+        }
+    }
+
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let active, touches.contains(active) else { return }
+        touchesMoved(touches, with: event)
+        end()
+    }
+
+    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let active, touches.contains(active) { cancelContact() }
+    }
+
+    func begin(_ point: CGPoint) {
+        spot = point
+        trace = mode == .fading ? Trace(point) : nil
+        setNeedsDisplay()
+    }
+
+    func append(_ point: CGPoint) {
+        spot = point
+        if let trace {
+            if trace.count == 1 && point == trace.start { return }
+            if trace.count == 8192 {
+                release(trace)
+                self.trace = Trace(point)
+            } else {
+                trace.path.addLine(to: point)
+                trace.count += 1
+            }
+        }
+        setNeedsDisplay()
+    }
+
+    func end() {
+        if let trace { release(trace) }
+        cancelContact()
+    }
+
+    private func release(_ line: Trace) {
+        if fading.count == 12 { fading.removeFirst() }
+        line.fadeAt = CACurrentMediaTime() + Double(holdMillis) / 1000
+        fading.append(line)
+    }
+
+    private func circle(_ point: CGPoint, _ radius: CGFloat, _ tint: UIColor) {
+        tint.setFill()
+        UIBezierPath(ovalIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                   width: radius * 2, height: radius * 2)).fill()
+    }
+
+    private func stroke(_ line: Trace, alpha: CGFloat) {
+        for outside in [true, false] {
+            let tint = outside ? UIColor.white.withAlphaComponent(alpha * 0.73) : color.withAlphaComponent(alpha)
+            let width: CGFloat = outside ? 5.5 : 3.5
+            if line.count == 1 { circle(line.start, width / 2, tint) }
+            else {
+                tint.setStroke()
+                line.path.lineWidth = width
+                line.path.stroke()
+            }
+        }
+    }
+
+    public override func draw(_ rect: CGRect) {
+        let now = CACurrentMediaTime()
+        UIRectClip(area)
+        wake?.invalidate()
+        wake = nil
+        fading.removeAll { $0.fadeAt + 0.6 <= now }
+        for line in fading { stroke(line, alpha: min(1, (line.fadeAt + 0.6 - now) / 0.6)) }
+        if let first = fading.map({ $0.fadeAt }).min() {
+            let timer = Timer(timeInterval: max(1.0 / 60, first - now), repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setNeedsDisplay() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            wake = timer
+        }
+        if let trace { stroke(trace, alpha: 1) }
+        if mode == .laser, let spot {
+            circle(spot, 19, color.withAlphaComponent(0.16))
+            circle(spot, 11, color.withAlphaComponent(0.36))
+            circle(spot, 7, color)
+            circle(spot, 3, .white)
+        }
+    }
+}
