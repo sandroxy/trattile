@@ -303,6 +303,32 @@ class InkCanvasTest {
             root.addView(editor, 960, 540)
         }
         checkFrame()
+        ui {
+            repeat(48) { line(30f, 60f + 5 * it, 140f, 60f + 5 * it) }
+            editor.tool = InkTool.Eraser(70f, EraserMode.PARTIAL)
+            line(90f, 50f, 90f, 320f)
+        }
+        checkFrame()
+        ui {
+            assertEquals(android.view.View.LAYER_TYPE_HARDWARE, editor.getChildAt(0).layerType)
+            // A transformed parent must draw the original paths, never scale a raster cache.
+            root.scaleX = 1.5f
+            root.viewTreeObserver.dispatchOnPreDraw()
+            assertEquals(android.view.View.LAYER_TYPE_NONE, editor.getChildAt(0).layerType)
+            root.scaleX = 1f
+            editor.clear { assertEquals(0, it.getOrThrow().strokeCount) }
+            root.viewTreeObserver.dispatchOnPreDraw()
+            assertEquals(android.view.View.LAYER_TYPE_NONE, editor.getChildAt(0).layerType)
+            editor.undo { assertEquals(49, it.getOrThrow().strokeCount) }
+        }
+        checkFrame()
+        ui {
+            val cached = editor.getChildAt(0)
+            root.removeView(editor)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, cached.layerType)
+            root.addView(editor, 960, 540)
+        }
+        checkFrame()
     }
 
     @Test fun stockBrushOutlinesMatchTheSoftwareRenderer() = editing {
@@ -652,6 +678,31 @@ class InkCanvasTest {
             assertSame(before, editor.committed)
             editor.draw(surface)
             assertNotEquals(0xffeec424.toInt(), view.getPixel(300, 180))
+        }
+    }
+
+    @Test fun commandsCannotCommitOrClearDuringHistoryPreview() = editing {
+        ui {
+            line(80f, 180f)
+            line(180f, 240f)
+            val confirmed = editor.committed
+            val undo = android.widget.Button(root.context)
+            root.addView(undo)
+            editor.enableHistorySlider(undo)
+            assertTrue(undo.performLongClick())
+            editor.previewHistory(-1)
+            var replies = 0
+            for (command in listOf(editor::finish, editor::undo, editor::redo, editor::clear)) {
+                command {
+                    assertEquals(InkFailure.BUSY, (it.exceptionOrNull() as? InkException)?.reason)
+                    replies++
+                }
+            }
+            assertEquals(4, replies)
+            assertSame(confirmed, editor.committed)
+            editor.cancelInput()
+            editor.finish { assertSame(confirmed, it.getOrThrow()) }
+            editor.clear { assertEquals(0, it.getOrThrow().strokeCount) }
         }
     }
 

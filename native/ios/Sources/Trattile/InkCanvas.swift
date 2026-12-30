@@ -371,6 +371,7 @@ private final class WritingSurface: PKCanvasView {
     public func undo(_ completion: @escaping Completion) { request(.undo, completion) }
     public func redo(_ completion: @escaping Completion) { request(.redo, completion) }
     public func clear(_ completion: @escaping Completion) {
+        guard previewSource == nil else { return completion(.failure(.busy)) }
         cancelInput()
         request(.clear, completion)
     }

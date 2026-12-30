@@ -519,7 +519,16 @@ final class InkTests: XCTestCase {
         editor.preview(source, offset: -3)
         XCTAssertEqual(surface.drawing.strokes.count, 1)
         XCTAssertEqual(editor.committed.revision, committed.revision)
-        editor.finish { XCTAssertEqual(try? $0.get().strokeCount, nil) }
+        var replies = 0
+        for command in [editor.finish, editor.undo, editor.redo, editor.clear] {
+            command { result in
+                guard case .failure(.busy) = result else { return XCTFail("History preview must own the editor") }
+                replies += 1
+            }
+        }
+        XCTAssertEqual(replies, 4)
+        XCTAssertEqual(surface.drawing.strokes.count, 1)
+        XCTAssertEqual(editor.committed.revision, committed.revision)
         editor.cancelInput()
         XCTAssertEqual(surface.drawing.strokes.count, 4)
         XCTAssertEqual(editor.beginPreview(source), -4...0)

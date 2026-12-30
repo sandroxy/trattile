@@ -134,7 +134,34 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         isSaveEnabled = false
     }
 
+    // A display list still replays every outline on each input frame. On a busy page cache
+    // only the settled, untransformed layer. Bound its RGBA storage and keep zoomed ink sharp.
+    private val prepareLayer = android.view.ViewTreeObserver.OnPreDrawListener {
+        val cache = committed.strokeCount >= 32 && dry.isHardwareAccelerated && isShown &&
+            width in 1..4096 && height in 1..4096 && width * height <= 4 * 1024 * 1024 &&
+            hasUntransformedAncestors()
+        val type = if (cache) LAYER_TYPE_HARDWARE else LAYER_TYPE_NONE
+        if (dry.layerType != type) dry.setLayerType(type, null)
+        true
+    }
+
+    private fun hasUntransformedAncestors(): Boolean {
+        var view: View? = this
+        while (view != null) {
+            if (!view.matrix.isIdentity) return false
+            view = view.parent as? View
+        }
+        return true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnPreDrawListener(prepareLayer)
+    }
+
     override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(prepareLayer)
+        dry.setLayerType(LAYER_TYPE_NONE, null)
         cancelInput()
         super.onDetachedFromWindow()
     }
@@ -219,9 +246,9 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         }
         if (release) {
             contact = null
+            val before = committed
             try {
                 selection = if (input.guided != null) {
-                    val before = committed
                     val next = input.guided.commit(history, input.type)
                     input.guided.pose?.let { ruler = it }
                     if (before !== committed && input.guided.guide != InkGuide.LASSO) {
@@ -236,7 +263,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
                 interrupt(InputIssue.GEOMETRY)
                 return true
             }
-            dry.invalidate()
+            if (before !== committed) dry.invalidate()
             invalidate()
         }
         live.invalidate()
@@ -319,6 +346,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     fun redo(completion: (Result<InkSnapshot>) -> Unit) = request(history::redo, completion)
 
     fun clear(completion: (Result<InkSnapshot>) -> Unit) {
+        if (preview != null) return completion(Result.failure(InkException(InkFailure.BUSY)))
         cancelInput()
         request({ history.replace(emptyList()) }, completion)
     }
