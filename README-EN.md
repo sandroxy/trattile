@@ -2,7 +2,7 @@
 
 [中文](README.md) · [Development and validation](DEVELOPMENT.md)
 
-Native digital ink for Android and iOS. Capture signatures on a blank page or overlay transparent ink on a host image, document or slide. Your app owns page identity, presentation, storage and business approval.
+Native digital ink for Android and iOS. Write, draw or sign on a blank page, or overlay transparent ink on a host image, document or slide. Your app owns page identity, presentation, storage and business approval.
 
 ## Integrate from source
 
@@ -97,7 +97,7 @@ Set `editor.guide` with a pen for a line, rectangle, ellipse or lasso. Drag insi
 
 Where reported by the device, hover previews the tool diameter and the primary stylus button or an inverted tip temporarily uses `shortcutEraser`. Long-press Undo or Redo to open the history slider, drag to preview, then apply or tap outside to cancel. Use `editor.enableHistorySlider(button)` on custom controls.
 
-## Temporary presentation pointers
+## Temporary pointers
 
 Place a transparent `InkPointer(context, page)` or `InkPointer(page: page)` over the same centered, aspect-fit content as the editor. By default, the red laser and the spotlight (`SPOTLIGHT` or `.spotlight`) appear on finger or pen contact and disappear on lift. The spotlight dims content outside a circular window. Set `mode` to Android's `InkPointer.Mode.FADING` or iOS's `.fading` to draw temporary marks. They stay for 1200 ms after lift and dissolve over 600 ms.
 
@@ -107,7 +107,7 @@ Use the main thread. Configure `stylusOnly`, opaque `colorArgb` and `holdMillis`
 
 ## Replay confirmed ink
 
-Create a read-only view from the snapshot returned by a successful `finish`. Align the view with the same aspect-fit content. Hide the editor to avoid double ink. An optional presentation pointer can sit above the player. Playback starts at zero. Use the main thread throughout.
+Create a read-only view from the snapshot returned by a successful `finish`. Align the view with the same aspect-fit content. Hide the editor to avoid double ink. The host chooses which views show playback and temporary pointers. For example, a laser can sit above the player. Playback starts at zero. Use the main thread throughout.
 
 ```kotlin
 val replay = InkReplay(context, snapshot)
