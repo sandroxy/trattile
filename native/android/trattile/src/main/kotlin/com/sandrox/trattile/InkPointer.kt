@@ -29,6 +29,15 @@ class InkPointer(context: Context, val page: InkPage) : View(context) {
             if (field != value) clear()
             field = value
         }
+    /** Opt in to stylus hover for the laser and spotlight. Contact and fading ink are unaffected. */
+    var allowsStylusHover = false
+        set(value) {
+            field = value
+            if (!value && hovering) {
+                hovering = false
+                invalidate()
+            }
+        }
     /** Opaque sRGB color. */
     var colorArgb = 0xffff304b.toInt()
         set(value) {
@@ -112,12 +121,19 @@ class InkPointer(context: Context, val page: InkPage) : View(context) {
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        if (mode == Mode.FADING || !isEnabled || pointer >= 0 || event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
+        if (!allowsStylusHover || mode == Mode.FADING || !isEnabled || !isShown ||
+            pointer >= 0 || event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
             return super.onHoverEvent(event)
         }
-        hovering = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && area.contains(event.x, event.y)
-        laserX = event.x
-        laserY = event.y
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                laserX = event.x
+                laserY = event.y
+                hovering = area.contains(laserX, laserY)
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> hovering = false
+            else -> return super.onHoverEvent(event)
+        }
         invalidate()
         return true
     }

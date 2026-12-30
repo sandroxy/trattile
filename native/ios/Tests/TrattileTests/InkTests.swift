@@ -83,6 +83,77 @@ final class InkTests: XCTestCase {
         }
     }
 
+    @MainActor func testPointerHoverIsOptInAndDoesNotCancelContact() throws {
+        let pointer = InkPointer(page: page)
+        pointer.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+        pointer.layoutIfNeeded()
+        let hover = try XCTUnwrap(pointer.gestureRecognizers?.compactMap { $0 as? UIHoverGestureRecognizer }.first)
+        XCTAssertEqual(hover.allowedTouchTypes, [NSNumber(value: UITouch.TouchType.pencil.rawValue)])
+        XCTAssertFalse(pointer.stylusOnly)
+        XCTAssertFalse(pointer.allowsStylusHover)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(bounds: pointer.bounds, format: format)
+        let left = CGPoint(x: 60, y: 160), right = CGPoint(x: 260, y: 160)
+        func visible(_ point: CGPoint) throws -> Bool {
+            let image = try XCTUnwrap(renderer.image { _ in pointer.draw(pointer.bounds) }.cgImage)
+            let region = CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10)
+            return try !bounds(XCTUnwrap(image.cropping(to: region))).isNull
+        }
+        func checkEmpty() throws {
+            XCTAssertFalse(try visible(left))
+            XCTAssertFalse(try visible(right))
+        }
+        for mode in [InkPointer.Mode.laser, .spotlight] {
+            pointer.mode = mode
+            let laser = mode == .laser
+            XCTAssertFalse(hover.isEnabled)
+            pointer.updateHover(left)
+            try checkEmpty()
+            pointer.stylusOnly = true
+            pointer.begin(left)
+            XCTAssertEqual(try visible(left), laser)
+            XCTAssertEqual(try visible(right), !laser)
+            pointer.end()
+            pointer.updateHover(left)
+            try checkEmpty()
+            pointer.allowsStylusHover = true
+            XCTAssertTrue(hover.isEnabled)
+            try checkEmpty()
+            pointer.updateHover(left)
+            XCTAssertEqual(try visible(left), laser)
+            XCTAssertEqual(try visible(right), !laser)
+            pointer.updateHover(right)
+            XCTAssertEqual(try visible(right), laser)
+            pointer.updateHover(nil)
+            try checkEmpty()
+            pointer.updateHover(left)
+            pointer.allowsStylusHover = false
+            try checkEmpty()
+            pointer.stylusOnly = false
+            pointer.allowsStylusHover = true
+            pointer.updateHover(right)
+            pointer.begin(left)
+            pointer.updateHover(right)
+            pointer.allowsStylusHover = false
+            XCTAssertEqual(try visible(left), laser)
+            XCTAssertEqual(try visible(right), !laser)
+            pointer.end()
+            try checkEmpty()
+        }
+        pointer.allowsStylusHover = true
+        pointer.updateHover(left)
+        pointer.mode = .fading
+        pointer.updateHover(right)
+        try checkEmpty()
+        pointer.begin(left)
+        pointer.end()
+        pointer.allowsStylusHover = false
+        XCTAssertTrue(try visible(left))
+        pointer.clear()
+        try checkEmpty()
+    }
+
     @MainActor func testTransientLaserAndFadingInk() async throws {
         let pointer = InkPointer(page: page)
         pointer.frame = CGRect(x: 0, y: 0, width: 320, height: 320)

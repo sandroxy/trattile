@@ -86,6 +86,90 @@ class InkCanvasTest {
         touch(MotionEvent.ACTION_UP, endX, endY)
     }
 
+    @Test fun pointerHoverIsOptInAndDoesNotCancelContact() = editing {
+        ui {
+            val pointer = InkPointer(root.context, page)
+            root.addView(pointer, 480, 480)
+            pointer.layout(0, 0, 480, 480)
+            val pixels = Bitmap.createBitmap(480, 480, Bitmap.Config.ARGB_8888)
+            fun visible(x: Int): Boolean {
+                pixels.eraseColor(0)
+                pointer.draw(Canvas(pixels))
+                return Color.alpha(pixels.getPixel(x, 220)) > 0
+            }
+            fun send(action: Int, x: Float, type: Int = MotionEvent.TOOL_TYPE_STYLUS) {
+                val properties = MotionEvent.PointerProperties().apply { id = 0; toolType = type }
+                val point = MotionEvent.PointerCoords().apply { this.x = x; y = 220f }
+                val event = MotionEvent.obtain(10L, 15L, action, 1, arrayOf(properties), arrayOf(point),
+                    0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_STYLUS, 0)
+                try {
+                    when (action) {
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> assertTrue(pointer.dispatchTouchEvent(event))
+                        else -> pointer.dispatchGenericMotionEvent(event)
+                    }
+                } finally { event.recycle() }
+            }
+            assertFalse(pointer.allowsStylusHover)
+            assertFalse(pointer.stylusOnly)
+            for (mode in listOf(InkPointer.Mode.LASER, InkPointer.Mode.SPOTLIGHT)) {
+                pointer.mode = mode
+                val laser = mode == InkPointer.Mode.LASER
+                fun checkLeft() {
+                    assertEquals(laser, visible(120))
+                    assertEquals(!laser, visible(340))
+                }
+                fun checkEmpty() {
+                    assertFalse(visible(120))
+                    assertFalse(visible(340))
+                }
+                send(MotionEvent.ACTION_HOVER_ENTER, 120f)
+                send(MotionEvent.ACTION_HOVER_MOVE, 340f)
+                checkEmpty()
+                pointer.stylusOnly = true
+                send(MotionEvent.ACTION_DOWN, 120f)
+                checkLeft()
+                send(MotionEvent.ACTION_UP, 120f)
+                send(MotionEvent.ACTION_HOVER_MOVE, 120f)
+                checkEmpty()
+                pointer.allowsStylusHover = true
+                checkEmpty()
+                send(MotionEvent.ACTION_HOVER_ENTER, 120f, MotionEvent.TOOL_TYPE_MOUSE)
+                checkEmpty()
+                send(MotionEvent.ACTION_HOVER_MOVE, 120f)
+                checkLeft()
+                send(MotionEvent.ACTION_HOVER_MOVE, 340f)
+                assertEquals(laser, visible(340))
+                send(MotionEvent.ACTION_HOVER_EXIT, 340f)
+                checkEmpty()
+                send(MotionEvent.ACTION_HOVER_ENTER, 120f)
+                checkLeft()
+                pointer.allowsStylusHover = false
+                checkEmpty()
+                pointer.allowsStylusHover = true
+                pointer.stylusOnly = false
+                send(MotionEvent.ACTION_HOVER_MOVE, 340f)
+                send(MotionEvent.ACTION_DOWN, 120f, MotionEvent.TOOL_TYPE_FINGER)
+                send(MotionEvent.ACTION_HOVER_MOVE, 340f)
+                pointer.allowsStylusHover = false
+                checkLeft()
+                send(MotionEvent.ACTION_UP, 120f, MotionEvent.TOOL_TYPE_FINGER)
+                checkEmpty()
+            }
+            pointer.allowsStylusHover = true
+            send(MotionEvent.ACTION_HOVER_ENTER, 120f)
+            pointer.mode = InkPointer.Mode.FADING
+            send(MotionEvent.ACTION_HOVER_MOVE, 120f)
+            assertFalse(visible(120))
+            assertFalse(visible(340))
+            send(MotionEvent.ACTION_DOWN, 120f)
+            send(MotionEvent.ACTION_UP, 120f)
+            pointer.allowsStylusHover = false
+            assertTrue(visible(120))
+            pointer.clear()
+            assertFalse(visible(120))
+        }
+    }
+
     @Test fun laserAndFadingInkAreTemporaryAndIndependent() = editing {
         lateinit var pointer: InkPointer
         val image = Bitmap.createBitmap(480, 480, Bitmap.Config.ARGB_8888)

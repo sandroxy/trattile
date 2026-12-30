@@ -99,7 +99,9 @@ iOS 签名面板的工具盘提供画笔、整笔橡皮、局部橡皮、撤销�
 
 ## 临时演讲指示
 
-把透明的 `InkPointer(context, page)` 或 `InkPointer(page: page)` 放在内容上方，与画布共用居中等比适配的页面区域。激光点默认为红色，抬手即消失，支持设备还可用笔悬停。按住聚光灯（`SPOTLIGHT` 或 `.spotlight`）时，圆形区域外的内容会变暗，抬手恢复。把 `mode` 设为 Android 的 `InkPointer.Mode.FADING` 或 iOS 的 `.fading` 可临时圈画。抬手后默认停留 1200 毫秒，再用 600 毫秒淡出。
+把透明的 `InkPointer(context, page)` 或 `InkPointer(page: page)` 放在内容上方，与画布共用居中等比适配的页面区域。默认用手指或笔接触页面显示红色激光点或聚光灯（`SPOTLIGHT` 或 `.spotlight`），抬起即消失。聚光灯会调暗圆形区域外的内容。把 `mode` 设为 Android 的 `InkPointer.Mode.FADING` 或 iOS 的 `.fading` 可临时圈画。抬手后默认停留 1200 毫秒，再用 600 毫秒淡出。
+
+每个指示层有两个独立选项，默认都为 `false`。设置 `pointer.allowsStylusHover = true` 可恢复支持设备上的悬停指示。笔尖抬起后，系统再次报告悬停时仍能显示激光点或聚光灯，离开感应范围后消失。关闭悬停立即移除悬停效果，不中断接触。渐隐笔始终要接触才能画。设置 `pointer.stylusOnly = true` 会排除手指。设备没有可识别的笔时也不会改用手指。该选项不负责把手势转交给其他视图。指示层的设置不影响编辑器及其工具预览。
 
 在主线程操作。可设置 `stylusOnly`、不透明的 `colorArgb` 和 `holdMillis`（0 至 10000）。Android 对后两项直接赋值，iOS 使用 `try setColorArgb(_:)` 和 `try setHoldMillis(_:)`。无效值会抛错并保留原设置。模式切换、改尺寸或卸载会清除指示。宿主隐藏页面、换页或切换输入归属时调用 `clear()`，让编辑器和演讲层分别接管触摸。最多保留 12 段消退轨迹，长线每 8192 个点分段。临时指示独立于笔迹，不参加撤销、保存、导出和回放。
 

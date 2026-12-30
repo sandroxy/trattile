@@ -6,6 +6,13 @@ import UIKit
     public let page: InkPage
     public var mode: Mode = .laser { didSet { if oldValue != mode { clear() } } }
     public var stylusOnly = false { didSet { if oldValue != stylusOnly { clear() } } }
+    /// Opt in to Pencil hover for the laser and spotlight. Contact and fading ink are unaffected.
+    public var allowsStylusHover = false {
+        didSet {
+            hover.isEnabled = allowsStylusHover
+            if !allowsStylusHover { updateHover(nil) }
+        }
+    }
     /// Opaque sRGB color.
     public private(set) var colorArgb: UInt32 = 0xffff304b
     /// Hold time after lifting fading ink, before its 600 ms dissolve.
@@ -37,6 +44,8 @@ import UIKit
 
     private var active: UITouch?
     private var spot: CGPoint?
+    private let hover = UIHoverGestureRecognizer()
+    private var hoverPoint: CGPoint?
     private var trace: Trace?
     private var fading = [Trace]()
     private var wake: Timer?
@@ -51,7 +60,8 @@ import UIKit
         super.init(frame: .zero)
         isOpaque = false
         isMultipleTouchEnabled = true
-        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
+        hover.isEnabled = false
+        hover.addTarget(self, action: #selector(hovered))
         hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         addGestureRecognizer(hover)
         NotificationCenter.default.addObserver(self, selector: #selector(clear),
@@ -99,12 +109,22 @@ import UIKit
         active = nil
         trace = nil
         spot = nil
+        hoverPoint = nil
         setNeedsDisplay()
     }
 
     @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
-        guard mode != .fading, active == nil else { return }
-        spot = gesture.state == .began || gesture.state == .changed ? gesture.location(in: self) : nil
+        updateHover(gesture.state == .began || gesture.state == .changed ? gesture.location(in: self) : nil)
+    }
+
+    func updateHover(_ point: CGPoint?) {
+        guard spot == nil else { return }
+        if allowsStylusHover, mode != .fading, isUserInteractionEnabled, !isHidden,
+           let point, area.contains(point) {
+            hoverPoint = point
+        } else {
+            hoverPoint = nil
+        }
         setNeedsDisplay()
     }
 
@@ -134,6 +154,7 @@ import UIKit
     }
 
     func begin(_ point: CGPoint) {
+        hoverPoint = nil
         spot = point
         trace = mode == .fading ? Trace(point) : nil
         setNeedsDisplay()
@@ -199,6 +220,7 @@ import UIKit
             wake = timer
         }
         if let trace { stroke(trace, alpha: 1) }
+        let spot = self.spot ?? hoverPoint
         if mode == .spotlight, let spot, area.contains(spot) {
             let radius = min(area.width, area.height) * 0.245
             let focus = UIBezierPath(ovalIn: CGRect(x: spot.x - radius, y: spot.y - radius,
