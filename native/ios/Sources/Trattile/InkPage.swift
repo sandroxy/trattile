@@ -7,8 +7,8 @@ public enum InkFailure: String, LocalizedError {
     public var recoverySuggestion: String? {
         guard self == .interrupted else { return nil }
         return Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
-            ? "末笔未能确认。请检查已保留的笔迹，必要时补写后再试。"
-            : "The last stroke could not be confirmed. Check the remaining ink and redraw if needed before retrying."
+            ? "刚才的笔迹可能不完整。请检查后再试。"
+            : "Some recent strokes may be missing. Check your work before trying again."
     }
 }
 
