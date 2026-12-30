@@ -97,14 +97,19 @@ class InkCanvasTest {
                 pointer.draw(Canvas(pixels))
                 return Color.alpha(pixels.getPixel(x, 220)) > 0
             }
-            fun send(action: Int, x: Float, type: Int = MotionEvent.TOOL_TYPE_STYLUS) {
+            fun send(action: Int, x: Float, type: Int = MotionEvent.TOOL_TYPE_STYLUS, accepted: Boolean = true) {
                 val properties = MotionEvent.PointerProperties().apply { id = 0; toolType = type }
                 val point = MotionEvent.PointerCoords().apply { this.x = x; y = 220f }
+                val source = when (type) {
+                    MotionEvent.TOOL_TYPE_FINGER -> android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    MotionEvent.TOOL_TYPE_MOUSE -> android.view.InputDevice.SOURCE_MOUSE
+                    else -> android.view.InputDevice.SOURCE_STYLUS
+                }
                 val event = MotionEvent.obtain(10L, 15L, action, 1, arrayOf(properties), arrayOf(point),
-                    0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_STYLUS, 0)
+                    0, 0, 1f, 1f, 0, 0, source, 0)
                 try {
                     when (action) {
-                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> assertTrue(pointer.dispatchTouchEvent(event))
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> assertEquals(accepted, pointer.dispatchTouchEvent(event))
                         else -> pointer.dispatchGenericMotionEvent(event)
                     }
                 } finally { event.recycle() }
@@ -136,6 +141,8 @@ class InkCanvasTest {
                 send(MotionEvent.ACTION_HOVER_ENTER, 120f, MotionEvent.TOOL_TYPE_MOUSE)
                 checkEmpty()
                 send(MotionEvent.ACTION_HOVER_MOVE, 120f)
+                checkLeft()
+                send(MotionEvent.ACTION_DOWN, 340f, MotionEvent.TOOL_TYPE_FINGER, accepted = false)
                 checkLeft()
                 send(MotionEvent.ACTION_HOVER_MOVE, 340f)
                 assertEquals(laser, visible(340))

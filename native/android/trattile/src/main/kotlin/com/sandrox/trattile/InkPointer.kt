@@ -171,7 +171,8 @@ class InkPointer(context: Context, val page: InkPage) : View(context) {
             MotionEvent.ACTION_CANCEL -> cancelContact()
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val stylus = event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS
-                if (action == MotionEvent.ACTION_DOWN) cancelContact()
+                // Retire a lost contact, but keep pen hover until a new contact is accepted.
+                if (action == MotionEvent.ACTION_DOWN && pointer >= 0) cancelContact()
                 if (pointer >= 0 && (pen || !stylus)) return true
                 val x = event.getX(index)
                 val y = event.getY(index)
