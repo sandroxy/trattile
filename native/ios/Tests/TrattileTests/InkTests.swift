@@ -290,12 +290,71 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(editor.committed.revision, 0)
     }
 
+    @MainActor func testNativeEditingTracksMasksMovesAndMissesWithoutNewStrokes() throws {
+        let original = line(x: 250, y: 200)
+        let snapshot = InkSnapshot(page: page, revision: 0, drawing: PKDrawing(strokes: [original]))
+        let editor = InkCanvas(initial: snapshot)
+        editor.tool = try InkTool(eraserDiameter: 45, mode: .partial)
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        XCTAssertEqual(editor.committed.revision, 0)
+        XCTAssertFalse(editor.state.isSettling)
+        let mask = UIBezierPath(rect: CGRect(x: 210, y: 100, width: 53, height: 200))
+        let masked = PKStroke(ink: original.ink, path: original.path, mask: mask)
+        editor.penBegan()
+        editor.drawingChanged(PKDrawing(strokes: [masked]))
+        editor.drawingChanged(PKDrawing(strokes: [masked]))
+        editor.penEnded(cancelled: false)
+        XCTAssertEqual(editor.committed.revision, 1)
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+        XCTAssertNotNil(editor.committed.drawing.strokes.first?.mask)
+        let cropped = try InkSnapshot.restore(page: page, data: editor.committed.draft())
+        XCTAssertNotNil(cropped.drawing.strokes.first?.mask)
+        let visible = try bounds(XCTUnwrap(cropped.render(width: 1920, height: 1080).cgImage))
+        XCTAssertLessThan(visible.maxX, 267)
+        editor.undo { XCTAssertNil(try? $0.get().drawing.strokes.first?.mask) }
+        editor.redo { XCTAssertNotNil(try? $0.get().drawing.strokes.first?.mask) }
+        editor.tool = .lasso
+        editor.penBegan()
+        let moved = cropped.drawing.transformed(using: CGAffineTransform(translationX: 125, y: 90))
+        editor.drawingChanged(moved)
+        editor.penEnded(cancelled: false)
+        XCTAssertEqual(editor.committed.revision, 4)
+        XCTAssertEqual(editor.committed.inkBounds!.midX - cropped.inkBounds!.midX, 125, accuracy: 1)
+        editor.penBegan()
+        editor.drawingChanged(PKDrawing())
+        editor.penEnded(cancelled: true)
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+        XCTAssertEqual(editor.committed.revision, 4)
+    }
+
+    @MainActor func testAllAvailableInksAndLargestSignatureWidth() throws {
+        for brush in InkBrush.available {
+            let pen = try InkTool(penWidth: 8, argb: 0xa6445588, kind: brush)
+            let native = try XCTUnwrap(pen.native as? PKInkingTool)
+            XCTAssertEqual(InkTool(native: native)?.brush, brush)
+            let sample = PKStroke(ink: PKInk(native.inkType, color: native.color), path: line().path)
+            let drawing = PKDrawing(strokes: [sample])
+            let snapshot = InkSnapshot(page: page, revision: 0, drawing: drawing)
+            let restored = try InkSnapshot.restore(page: page, data: snapshot.draft())
+            XCTAssertEqual(restored.drawing.strokes.first?.ink.inkType, native.inkType)
+            if brush == .monoline {
+                XCTAssertEqual(try restored.png(width: 960, height: 540), try snapshot.png(width: 960, height: 540))
+            }
+        }
+        let wide = try InkPage(id: "wide", contentRevision: "1", width: 16384, height: 8192)
+        let pad = SignaturePad(page: wide)
+        for mode in [EraserMode.stroke, .partial] {
+            let tool = InkTool.eraser(for: pad.canvas.tool, mode: mode)
+            XCTAssertEqual(tool.width, 256)
+            XCTAssertEqual(InkTool(native: tool.native)?.eraserMode, mode)
+        }
+        XCTAssertThrowsError(try InkTool(eraserDiameter: 257))
+    }
+
     @MainActor func testEraserAndCanvasHistory() throws {
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: 1455, y: 210))
-        path.addLine(to: CGPoint(x: 1455, y: 430))
-        XCTAssertTrue(StrokeEraser.hits(line(), sweep: path, diameter: 30))
-        XCTAssertFalse(StrokeEraser.hits(line(y: 560), sweep: path, diameter: 30))
+        let eraser = try InkTool(eraserDiameter: 30)
+        XCTAssertEqual((eraser.native as? PKEraserTool)?.eraserType, .vector)
         let editor = InkCanvas(initial: InkSnapshot(page: page, revision: 0, drawing: PKDrawing(strokes: [line()])))
         editor.frame = CGRect(x: 0, y: 0, width: 384, height: 400)
         editor.layoutIfNeeded()

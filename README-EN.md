@@ -75,7 +75,11 @@ container.addSubview(pad)
 
 The app implements error presentation and acceptance functions. Pass a restored snapshot to the pad to resume editing. Remove the pad after acceptance. Keep the previous version on cancellation or encoding failure.
 
-On iOS, tap the current tool for a pen, whole-stroke eraser, undo and redo. On supported iPads, squeeze and double-tap follow the system preferences. With the contextual palette selected, squeezing Apple Pencil Pro opens these controls near the tip on iPadOS 17.5 or later. The eraser and previous-tool preferences toggle between pen and eraser. The palette leaves colors, ink attributes and system shortcuts untouched. For a custom editor retain a `PencilPalette(canvas:onAction:)`, route actions to your existing tool and history commands, and call `detach()` before replacing the palette.
+On iOS, tap the current tool for a pen, stroke and partial erasers, undo and redo. Reopen the partial eraser to adjust its diameter on iOS 16.4 or later. On supported iPads, squeeze and double-tap follow the system preferences. With the contextual palette selected, squeezing Apple Pencil Pro opens these controls near the tip on iPadOS 17.5 or later. The eraser and previous-tool preferences toggle between pen and eraser. The palette leaves colors, ink attributes and system shortcuts untouched. For a custom editor retain a `PencilPalette(canvas:onAction:)`, route actions to your existing tool and history commands, and call `detach()` before replacing the palette.
+
+## iOS brushes and erasers
+
+Query `InkBrush.available` on the running system. Select a pencil with `try InkTool(penWidth: 12, argb: 0xff183458, kind: .pencil)`, a partial eraser with `try InkTool(eraserDiameter: 40, mode: .partial)` or the lasso with `InkTool.lasso`. PencilKit determines native width ranges and whole-stroke hit testing. Older systems may lack newer inks. Drafts preserve masked paths and cannot be redacted by erasing.
 
 ## Android brushes and erasers
 
@@ -86,7 +90,7 @@ Retain an `InkPalette(editor)` and call `show()` for the tool sheet. SignaturePa
 ## Editing and delivery
 
 - Bind one page to each editor. Dimensions and brush widths use logical page units. The canvas centers and fits the content. Transform the background and canvas together when zooming, moving or rotating. Change the content revision when replacing the background.
-- Edit on the main thread. Finger and pen input are enabled by default. Set `stylusOnly` to restrict input. A whole-stroke eraser is available. Use `undo`, `redo` and `clear` with up to 64 edits per session. Discard a working copy to cancel editing. Drive controls from `state` and `onStateChange`.
+- Edit on the main thread. Finger and pen input are enabled by default. Set `stylusOnly` to restrict input. Choose whole-stroke or partial erasure. Use `undo`, `redo` and `clear` with up to 64 edits per session. Discard a working copy to cancel editing. Drive controls from `state` and `onStateChange`.
 - Call `finish` when confirming, switching pages or closing. Wait for success before leaving. Completion can be synchronous. Live contact blocks delivery. Released strokes wait for confirmation. If busy, wait for the previous request. On interruption keep the original and offer a retry. Use `committed` only to inspect the last confirmed version.
 - On iOS, Clear waits briefly for the last stroke. Undoing a clear restores confirmed ink. If another command returns `interrupted` after a timeout, check the remaining ink and redraw as needed before retrying. If `state.interrupted` remains true, replace the editor using a confirmed snapshot.
 - Call `png` and `draft` on the same snapshot on a worker. Full-page images are transparent. Choose `InkCrop.INK` or `.ink` to crop a signature. Dimensions and padding are in pixels. Images preserve aspect ratio and center within an output of at most 8192 pixels per side and 12 million pixels total. An empty page renders transparent and an empty crop reports no ink.

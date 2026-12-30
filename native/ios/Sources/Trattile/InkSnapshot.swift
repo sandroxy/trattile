@@ -60,13 +60,15 @@ public struct InkSnapshot {
         let format: String
         let page: InkPage
         let drawing: Data
+        let inks: [String]?
     }
 
     /// Editable, same-platform data. Includes raw stroke samples. Keep it private.
     public func draft() throws -> Data {
         guard strokeCount <= 4096 else { throw InkFailure.limitExceeded }
-        let draft = Draft(format: "Trattile.PencilKit.1", page: page,
-                          drawing: PKDrawing(strokes: drawing.strokes).dataRepresentation())
+        let draft = Draft(format: "Trattile.PencilKit.2", page: page,
+                          drawing: PKDrawing(strokes: drawing.strokes).dataRepresentation(),
+                          inks: drawing.strokes.map { $0.ink.inkType.rawValue })
         let body = try PropertyListEncoder().encode(draft)
         guard body.count + 32 <= 16 * 1024 * 1024 else { throw InkFailure.limitExceeded }
         return body + Data(SHA256.hash(data: body))
@@ -78,11 +80,35 @@ public struct InkSnapshot {
         let body = data.dropLast(32)
         guard data.suffix(32).elementsEqual(SHA256.hash(data: body)),
               let draft = try? PropertyListDecoder().decode(Draft.self, from: body),
-              draft.format == "Trattile.PencilKit.1" else { throw InkFailure.invalidDraft }
+              ["Trattile.PencilKit.1", "Trattile.PencilKit.2"].contains(draft.format) else { throw InkFailure.invalidDraft }
         guard draft.page == page else { throw InkFailure.wrongPage }
-        guard let value = try? PKDrawing(data: draft.drawing), value.strokes.count <= 4096,
-              value.strokes.allSatisfy({ $0.mask == nil && $0.ink.inkType == .pen && !$0.renderBounds.isInfinite })
+        guard var value = try? PKDrawing(data: draft.drawing), value.strokes.count <= 4096
         else { throw InkFailure.invalidDraft }
+        if #available(iOS 17, *), value.requiredContentVersion.rawValue > InkBrush.version.rawValue {
+            throw InkFailure.invalidDraft
+        }
+        let allowed = Set(InkBrush.available.compactMap(\.ink))
+        if draft.format == "Trattile.PencilKit.2" {
+            var strokes = value.strokes
+            guard let names = draft.inks, names.count == strokes.count else { throw InkFailure.invalidDraft }
+            for index in strokes.indices where names[index] != strokes[index].ink.inkType.rawValue {
+                // Some PencilKit versions archive monoline as pen, changing its rendered edge.
+                guard #available(iOS 17, *), names[index] == PKInkingTool.InkType.monoline.rawValue,
+                      strokes[index].ink.inkType == .pen else { throw InkFailure.invalidDraft }
+                strokes[index].ink = PKInk(.monoline, color: strokes[index].ink.color)
+            }
+            value = PKDrawing(strokes: strokes)
+        }
+        for stroke in value.strokes {
+            let rect = stroke.renderBounds
+            let t = stroke.transform
+            guard allowed.contains(stroke.ink.inkType),
+                  [rect.origin.x, rect.origin.y, rect.width, rect.height, t.a, t.b, t.c, t.d, t.tx, t.ty].allSatisfy(\.isFinite)
+            else { throw InkFailure.invalidDraft }
+            if draft.format == "Trattile.PencilKit.1", stroke.mask != nil || stroke.ink.inkType != .pen {
+                throw InkFailure.invalidDraft
+            }
+        }
         return InkSnapshot(page: page, revision: 0, drawing: value)
     }
 }

@@ -1,11 +1,14 @@
 import UIKit
 
-/// Optional shortcuts for an editor with a pen and a whole-stroke eraser.
+/// Optional shortcuts for an editor with a pen and two erasers.
 /// Retain one instance alongside the editor. Route actions through the host's
 /// existing controls so keyboard, Pencil and touch share the same history.
 @MainActor public final class PencilPalette: NSObject, UIPencilInteractionDelegate, UIPopoverPresentationControllerDelegate {
-    public enum Action: CaseIterable { case pen, eraser, undo, redo }
+    public enum Action: CaseIterable { case pen, eraser, partial, undo, redo }
 
+    /// Preferred local eraser width in page units, kept for this session only.
+    public private(set) var partialWidth: CGFloat = 36
+    private var lastEraser: Action = .eraser
     private weak var canvas: InkCanvas?
     private weak var popup: UIViewController?
     private let handler: (Action) -> Void
@@ -14,6 +17,7 @@ import UIKit
     public init(canvas: InkCanvas, onAction: @escaping (Action) -> Void) {
         self.canvas = canvas
         handler = onAction
+        partialWidth = InkTool.eraser(for: canvas.tool, mode: .partial).width
         super.init()
         interaction.delegate = self
         canvas.addInteraction(interaction)
@@ -57,7 +61,7 @@ import UIKit
         guard let canvas = activeCanvas else { return }
         if preference == .switchEraser || preference == .switchPrevious {
             popup?.dismiss(animated: false)
-            handler(canvas.tool.isEraser ? .pen : .eraser)
+            handler(canvas.tool.isEraser ? .pen : lastEraser)
         } else if #available(iOS 17.5, *), preference == .showContextualPalette {
             if let popup { popup.dismiss(animated: true); return }
             let point = location.flatMap { canvas.bounds.contains($0) ? $0 : nil }
@@ -96,10 +100,13 @@ import UIKit
             switch action {
             case .pen:
                 (label, icon) = (chinese ? "画笔" : "Pen", "pencil.tip")
-                (enabled, selected) = (true, !canvas.tool.isEraser)
+                (enabled, selected) = (true, canvas.tool.brush != nil)
             case .eraser:
                 (label, icon) = (chinese ? "整笔橡皮" : "Stroke eraser", "eraser")
-                (enabled, selected) = (true, canvas.tool.isEraser)
+                (enabled, selected) = (true, canvas.tool.eraserMode == .stroke)
+            case .partial:
+                (label, icon) = (chinese ? "局部橡皮" : "Partial eraser", "eraser.line.dashed")
+                (enabled, selected) = (true, canvas.tool.eraserMode == .partial)
             case .undo:
                 (label, icon) = (chinese ? "撤销" : "Undo", "arrow.uturn.backward")
                 (enabled, selected) = (state.canUndo || state.isSettling, false)
@@ -108,12 +115,22 @@ import UIKit
                 (enabled, selected) = (state.canRedo && !state.isSettling, false)
             }
             var style = selected ? UIButton.Configuration.tinted() : .plain()
-            style.cornerStyle = .capsule
-            style.image = UIImage(systemName: icon) ?? UIImage(systemName: "pencil.slash")
+            style.cornerStyle = .medium
+            style.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 1, bottom: 5, trailing: 1)
+            style.title = chinese ? label : (action == .eraser ? "Stroke" : action == .partial ? "Partial" : label)
+            style.titleTextAttributesTransformer = .init { input in
+                var result = input
+                result.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+                return result
+            }
+            style.imagePlacement = .top
+            style.imagePadding = 4
+            style.image = UIImage(systemName: icon) ?? UIImage(systemName: action == .partial ? "circle.dashed" : "pencil.slash")
             style.baseForegroundColor = selected ? canvas.tintColor : .label
             let button = UIButton(configuration: style, primaryAction: UIAction { [weak self, weak menu] _ in
                 menu?.dismiss(animated: false) {
                     guard let self, self.activeCanvas != nil else { return }
+                    if action == .partial || action == .eraser { self.lastEraser = action }
                     self.handler(action)
                 }
             })
@@ -123,15 +140,38 @@ import UIKit
             if selected { button.accessibilityTraits.insert(.selected) }
             stack.addArrangedSubview(button)
         }
-        menu.view.addSubview(stack)
+        let body = UIStackView(arrangedSubviews: [stack])
+        body.axis = .vertical
+        body.spacing = 4
+        body.translatesAutoresizingMaskIntoConstraints = false
+        if canvas.tool.eraserMode == .partial, #available(iOS 16.4, *) {
+            let slider = UISlider()
+            let range = InkTool.partialWidths
+            slider.minimumValue = Float(range.lowerBound)
+            slider.maximumValue = Float(range.upperBound)
+            slider.value = Float(partialWidth)
+            slider.accessibilityIdentifier = "trattile.palette.width"
+            slider.accessibilityLabel = chinese ? "局部橡皮直径" : "Partial eraser diameter"
+            slider.addAction(UIAction { [weak self, weak slider] _ in
+                guard let self, let slider, let editor = self.activeCanvas, editor.tool.eraserMode == .partial else { return }
+                self.partialWidth = CGFloat(slider.value)
+                if let next = try? InkTool(eraserDiameter: self.partialWidth, mode: .partial) { editor.tool = next }
+            }, for: .valueChanged)
+            let size = UIStackView(arrangedSubviews: [UIImageView(image: UIImage(systemName: "circlebadge")), slider,
+                                                       UIImageView(image: UIImage(systemName: "circle"))])
+            size.alignment = .center
+            size.spacing = 10
+            body.addArrangedSubview(size)
+        }
+        menu.view.addSubview(body)
         let safe = menu.view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
-            stack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8)
+            body.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
+            body.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            body.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            body.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8)
         ])
-        menu.preferredContentSize = CGSize(width: 220, height: 64)
+        menu.preferredContentSize = CGSize(width: min(320, window.bounds.width - 32), height: body.arrangedSubviews.count > 1 ? 116 : 76)
         popup = menu
         host.present(menu, animated: true)
     }

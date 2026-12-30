@@ -30,7 +30,8 @@ private final class WritingSurface: PKCanvasView {
     public typealias Completion = (Result<InkSnapshot, InkFailure>) -> Void
 
     private var surface = WritingSurface()
-    private let eraser = StrokeEraser()
+    private var editingExisting = false
+    private var applying = false
     private var history: InkHistory
     private let events = PenEvents()
     private var observed: PKDrawing?
@@ -47,13 +48,13 @@ private final class WritingSurface: PKCanvasView {
     public var stylusOnly = false { didSet { inputNeedsUpdate = true; configureInput() } }
     private var inputNeedsUpdate = true
     public var onStateChange: ((InkState) -> Void)?
-    var acceptsCommands: Bool { !interrupted && waiting == nil && !contact && !eraser.isDrawing }
+    var acceptsCommands: Bool { !interrupted && waiting == nil && !contact }
 
     /// Last confirmed version. Use finish for delivery.
     public var committed: InkSnapshot { history.snapshot }
     public var state: InkState {
         InkState(revision: committed.revision, strokeCount: committed.strokeCount,
-                 isDrawing: contact || eraser.isDrawing, isSettling: released > 0,
+                 isDrawing: contact, isSettling: released > 0,
                  canUndo: history.canUndo, canRedo: history.canRedo, interrupted: interrupted)
     }
 
@@ -65,9 +66,6 @@ private final class WritingSurface: PKCanvasView {
         isOpaque = false
         clipsToBounds = true
         events.editor = self
-        eraser.onBegin = { [weak self] in self?.notify() }
-        eraser.onEnd = { [weak self] path in self?.erase(path) }
-        addSubview(eraser)
         installSurface()
     }
 
@@ -80,11 +78,11 @@ private final class WritingSurface: PKCanvasView {
         surface.isScrollEnabled = false
         surface.bounces = false
         surface.contentInsetAdjustmentBehavior = .never
-        if #available(iOS 17.0, *) { surface.maximumSupportedContentVersion = .version1 }
+        if #available(iOS 17.0, *) { surface.maximumSupportedContentVersion = InkBrush.version }
         surface.drawing = committed.drawing
         surface.delegate = events
         surface.drawingGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
-        insertSubview(surface, belowSubview: eraser)
+        addSubview(surface)
         inputNeedsUpdate = true
         configureInput()
         setNeedsLayout()
@@ -98,11 +96,9 @@ private final class WritingSurface: PKCanvasView {
         let page = committed.page.rect
         guard !bounds.isEmpty else { return }
         let scale = min(bounds.width / page.width, bounds.height / page.height)
-        for view in [surface as UIView, eraser] {
-            view.bounds = page
-            view.center = CGPoint(x: bounds.midX, y: bounds.midY)
-            view.transform = CGAffineTransform(scaleX: scale, y: scale)
-        }
+        surface.bounds = page
+        surface.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        surface.transform = CGAffineTransform(scaleX: scale, y: scale)
         surface.contentSize = page.size
     }
 
@@ -124,15 +120,18 @@ private final class WritingSurface: PKCanvasView {
     private func configureInput() {
         // Let PencilKit receive final pressure updates. Hit testing blocks new contacts
         // during a command without disabling the recognizer or reassigning its tool.
-        guard inputNeedsUpdate, !contact, !eraser.isDrawing, released == 0 else { return }
+        guard inputNeedsUpdate, !contact, released == 0 else { return }
         inputNeedsUpdate = false
-        let canWrite = !interrupted
-        surface.isUserInteractionEnabled = canWrite && !tool.isEraser
+        surface.isUserInteractionEnabled = !interrupted
         surface.drawingPolicy = stylusOnly ? .pencilOnly : .anyInput
-        if !tool.isEraser { surface.tool = tool.pen }
-        eraser.isUserInteractionEnabled = canWrite && tool.isEraser
-        eraser.diameter = tool.width
-        eraser.stylusOnly = stylusOnly
+        editingExisting = tool.brush == nil
+        surface.tool = tool.native
+    }
+
+    private func display(_ drawing: PKDrawing) {
+        applying = true
+        surface.drawing = drawing
+        applying = false
     }
 
     func penBegan() {
@@ -145,12 +144,25 @@ private final class WritingSurface: PKCanvasView {
     func penEnded(cancelled: Bool) {
         guard contact else { return }
         contact = false
+        if editingExisting {
+            // Native erasers and selections may change an existing stroke without appending one.
+            // Empty sweeps are no-ops. Never wait for a phantom pen-pressure update.
+            let edited = observed ?? surface.drawing
+            observed = nil
+            if cancelled || cancelling {
+                display(committed.drawing)
+            } else if edited != committed.drawing {
+                history.replace(edited)
+            }
+            settle()
+            return
+        }
         lastEndMayCancel = !cancelled && !cancelling
         if cancelled || cancelling {
             // There can be a drawing notification before a cancelled gesture ends.
             if released == 0, observed != nil {
                 observed = nil
-                surface.drawing = committed.drawing
+                display(committed.drawing)
             }
         } else {
             released += 1
@@ -159,12 +171,22 @@ private final class WritingSurface: PKCanvasView {
     }
 
     func drawingChanged(_ drawing: PKDrawing) {
-        guard !interrupted else { return }
+        guard !interrupted, !applying else { return }
+        if editingExisting {
+            if contact {
+                observed = drawing
+            } else if drawing != committed.drawing, drawing == surface.drawing {
+                // PencilKit can publish a completed mask or selection menu command after tool end.
+                history.replace(drawing)
+                notify()
+            }
+            return
+        }
         let extra = drawing.strokes.count - committed.strokeCount
         guard extra > 0 else { return } // Initial load and application-initiated edits.
         guard contact || released > 0 else {
             // A late notification after cancellation cannot become the next gesture's ink.
-            surface.drawing = committed.drawing
+            display(committed.drawing)
             return
         }
         guard extra <= released + (contact ? 1 : 0) else {
@@ -210,7 +232,6 @@ private final class WritingSurface: PKCanvasView {
 
     /// Discard only the current contact. Already released strokes are still awaited.
     public func cancelInput() {
-        eraser.cancel()
         guard contact else { return }
         cancelling = true
         surface.drawingGestureRecognizer.isEnabled = false
@@ -228,21 +249,9 @@ private final class WritingSurface: PKCanvasView {
         request(.clear, completion)
     }
 
-    private func erase(_ path: CGPath?) {
-        if let path {
-            let kept = committed.drawing.strokes.filter { !StrokeEraser.hits($0, sweep: path, diameter: eraser.diameter) }
-            if kept.count < committed.strokeCount {
-                history.replace(PKDrawing(strokes: kept))
-                surface.drawing = committed.drawing
-            }
-        }
-        configureInput()
-        notify()
-    }
-
     private func request(_ edit: Edit, _ completion: @escaping Completion) {
         guard !interrupted else { return completion(.failure(.interrupted)) }
-        guard !contact, !eraser.isDrawing else { return completion(.failure(.activeInput)) }
+        guard !contact else { return completion(.failure(.activeInput)) }
         guard waiting == nil else { return completion(.failure(.busy)) }
         waiting = (edit, completion)
         if released > 0 {
@@ -295,7 +304,7 @@ private final class WritingSurface: PKCanvasView {
             if committed.strokeCount > 0 { history.replace(PKDrawing()) }
         }
         let snapshot = committed
-        if snapshot.revision != before { surface.drawing = snapshot.drawing }
+        if snapshot.revision != before { display(snapshot.drawing) }
         configureInput()
         notify()
         request.completion(.success(snapshot))

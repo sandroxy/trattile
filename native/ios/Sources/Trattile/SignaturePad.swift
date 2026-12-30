@@ -132,7 +132,8 @@ import UIKit
         tools.isEnabled = enabled
         let erasing = canvas.tool.isEraser
         let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
-        let toolName = erasing ? (chinese ? "橡皮" : "Eraser") : (chinese ? "画笔" : "Pen")
+        let toolName = canvas.tool.eraserMode == .partial ? (chinese ? "局部擦" : "Partial") :
+            erasing ? (chinese ? "橡皮" : "Eraser") : (chinese ? "画笔" : "Pen")
         if tools.configuration?.title != toolName {
             tools.configuration?.title = toolName
             tools.accessibilityValue = toolName
@@ -144,10 +145,15 @@ import UIKit
     private func select(_ action: PencilPalette.Action) {
         guard !working, !cancelled else { return }
         switch action {
-        case .pen, .eraser:
-            guard canvas.tool.isEraser != (action == .eraser) else { return }
-            if action == .eraser { pen = canvas.tool }
-            let next = action == .pen ? pen : try! InkTool(eraserDiameter: min(512, pen.width * 5))
+        case .pen, .eraser, .partial:
+            if canvas.tool.brush != nil { pen = canvas.tool }
+            let next: InkTool
+            if action == .pen { next = pen }
+            else if action == .partial {
+                next = (try? InkTool(eraserDiameter: shortcuts?.partialWidth ?? 36, mode: .partial))
+                    ?? InkTool.eraser(for: pen, mode: .partial)
+            } else { next = InkTool.eraser(for: pen, mode: .stroke) }
+            guard next != canvas.tool else { return }
             performEdit(deliver: false, nextTool: next, canvas.finish)
         case .undo: undoEdit()
         case .redo: redoEdit()
