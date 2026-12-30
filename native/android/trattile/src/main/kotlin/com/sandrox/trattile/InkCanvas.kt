@@ -24,8 +24,8 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     private val transform = Matrix()
     private val inverse = Matrix()
     private val visiblePage = RectF()
-    private val renderer = CanvasStrokeRenderer.create()
-    private val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val liveRenderer = CanvasStrokeRenderer.create()
+    private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clearing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
@@ -43,7 +43,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
 
     // Separate display lists keep confirmed geometry out of the per-sample draw path.
     private val dry = object : View(context) {
-        override fun onDraw(canvas: Canvas) = (preview ?: committed).draw(canvas, renderer, transform)
+        override fun onDraw(canvas: Canvas) = (preview ?: committed).draw(canvas, inkPaint, transform)
     }
     private val live = object : View(context) {
         override fun onDraw(canvas: Canvas) {
@@ -72,9 +72,9 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
                 cursorPaint.strokeWidth = unit
                 canvas.drawCircle(input.endX, input.endY, radius, cursorPaint)
             } else if (input.guided != null) input.guided.draw(canvas, outline)
-            else if (input.tip != null) canvas.drawPath(input.tip.path, tipPaint.apply {
+            else if (input.tip != null) canvas.drawPath(input.tip.path, inkPaint.apply {
                 color = (input.tool as InkTool.Pen).argb
-            }) else renderer.draw(canvas, input.stroke, transform)
+            }) else liveRenderer.draw(canvas, input.stroke, transform)
             canvas.restoreToCount(checkpoint)
         }
     }

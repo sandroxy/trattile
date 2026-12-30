@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -20,7 +21,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.annotation.MainThread
 import androidx.ink.brush.InputToolType
-import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import kotlin.math.roundToInt
@@ -268,7 +268,7 @@ class InkPalette(private val editor: InkCanvas) {
     }
 
     private inner class Preview : View(context) {
-        private val renderer = CanvasStrokeRenderer.create()
+        private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var mark: InkMark? = null
         private val matrix = Matrix()
         init { background = background(0xfff8f9ff.toInt(), 12) }
@@ -290,7 +290,7 @@ class InkPalette(private val editor: InkCanvas) {
         override fun onDraw(canvas: Canvas) {
             matrix.setScale(width / 320f, height / 64f)
             canvas.concat(matrix)
-            mark?.draw(canvas, renderer, matrix)
+            mark?.draw(canvas, inkPaint)
         }
     }
 }

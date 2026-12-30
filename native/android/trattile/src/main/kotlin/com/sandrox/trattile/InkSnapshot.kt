@@ -3,8 +3,8 @@ package com.sandrox.trattile
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RectF
-import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import java.io.ByteArrayOutputStream
 
 enum class InkCrop { PAGE, INK }
@@ -41,7 +41,7 @@ class InkSnapshot internal constructor(
         }
         val transform = Matrix().apply { setRectToRect(source, target, Matrix.ScaleToFit.CENTER) }
         return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
-            draw(Canvas(this), CanvasStrokeRenderer.create(), transform)
+            draw(Canvas(this), Paint(Paint.ANTI_ALIAS_FLAG), transform)
         }
     }
 
@@ -64,11 +64,11 @@ class InkSnapshot internal constructor(
 
     internal fun pageRect() = RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
 
-    internal fun draw(canvas: Canvas, renderer: CanvasStrokeRenderer, transform: Matrix) {
+    internal fun draw(canvas: Canvas, paint: Paint, transform: Matrix) {
         val checkpoint = canvas.save()
         canvas.concat(transform)
         canvas.clipRect(pageRect())
-        for (stroke in strokes) stroke.draw(canvas, renderer, transform)
+        for (stroke in strokes) stroke.draw(canvas, paint)
         canvas.restoreToCount(checkpoint)
     }
 

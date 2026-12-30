@@ -1,12 +1,22 @@
 package com.sandrox.trattile
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.widget.FrameLayout
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,6 +24,7 @@ import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.cos
 
 class CanvasActivity : Activity()
 
@@ -173,6 +184,87 @@ class InkCanvasTest {
         assertTrue(sample.inkBounds!!.width() > 160f)
         assertEquals(3, sample.strokes.single().inputs.size)
         assertEquals(0, complete(editor::undo).strokeCount)
+    }
+
+    // A Bitmap-backed Canvas alone cannot detect GPU artifacts in the displayed stroke.
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun hardwareCanvasKeepsTheSpaceBelowACurveClearAfterLiftAndReopen() = editing {
+        fun checkFrame() {
+            val frame = CountDownLatch(1)
+            ui {
+                assertTrue(editor.isHardwareAccelerated)
+                root.setBackgroundColor(Color.WHITE)
+                editor.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
+                editor.invalidate()
+            }
+            assertTrue("No committed frame", frame.await(5, TimeUnit.SECONDS))
+            val copied = CountDownLatch(1)
+            val image = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+            var status = -1
+            ui {
+                val origin = IntArray(2)
+                editor.getLocationInWindow(origin)
+                val source = Rect(0, 0, 960, 540).apply { offset(origin[0], origin[1]) }
+                PixelCopy.request((editor.context as Activity).window, source, image, {
+                    status = it
+                    copied.countDown()
+                }, Handler(Looper.getMainLooper()))
+            }
+            assertTrue("No window pixels", copied.await(5, TimeUnit.SECONDS))
+            assertEquals(PixelCopy.SUCCESS, status)
+            try {
+                // At the middle of the stroke the crest is near y=90. No stroke crosses y=220.
+                for (x in 410..550 step 2) {
+                    assertTrue("Missing curve at x=$x", (70..150).any { Color.red(image.getPixel(x, it)) < 128 })
+                    assertFalse("Spurious vertical ink at x=$x", (220..440).any { Color.red(image.getPixel(x, it)) < 128 })
+                }
+            } finally {
+                image.recycle()
+            }
+        }
+        val saved = complete { done ->
+            editor.tool = InkTool.Pen(16f)
+            for (i in 0..80) {
+                val action = when (i) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    80 -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                touch(action, 80f + i * 10, 270f + 180f * cos(i * Math.PI / 40).toFloat())
+            }
+            editor.finish(done)
+        }
+        checkFrame()
+        val reopened = InkSnapshot.restore(page, saved.draft())
+        ui {
+            root.removeView(editor)
+            editor = InkCanvas(root.context, reopened)
+            root.addView(editor, 960, 540)
+        }
+        checkFrame()
+    }
+
+    @Test fun stockBrushOutlinesMatchTheSoftwareRenderer() = editing {
+        val renderer = CanvasStrokeRenderer.create()
+        val scale = Matrix().apply { setScale(0.5f, 0.5f) }
+        for (kind in InkBrush.entries.filterNot { it.shaped }) {
+            val snapshot = complete { done ->
+                editor.tool = InkTool.Pen(28f, 0x993452bc.toInt(), kind)
+                line(90f, 120f, 780f, 360f)
+                editor.finish(done)
+            }
+            val reference = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+            val output = snapshot.render(960, 540)
+            try {
+                val canvas = Canvas(reference).apply { concat(scale) }
+                renderer.draw(canvas, snapshot.strokes.single().stroke, scale)
+                assertTrue("Unexpected outline or color for $kind", output.sameAs(reference))
+            } finally {
+                reference.recycle()
+                output.recycle()
+            }
+            complete(editor::clear)
+        }
     }
 
     @Test fun batchedMovesAndSystemCancellationRespectInputPolicy() = editing {

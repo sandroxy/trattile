@@ -1,13 +1,11 @@
 package com.sandrox.trattile
 
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import androidx.ink.geometry.MutableVec
 import androidx.ink.geometry.PartitionedMesh
-import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
 
 /** A sweep is shared across the marks it actually intersects. Retain page-unit geometry, never pixels. */
@@ -95,23 +93,18 @@ internal class InkMark(
         return InkMark(stroke, kind, x, y, cuts + cut, next)
     }
 
-    fun draw(canvas: Canvas, renderer: CanvasStrokeRenderer, transform: Matrix) {
-        if (kind.shaped) {
-            val checkpoint = canvas.save()
-            canvas.translate(x, y)
-            canvas.drawPath(shape, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = brush.colorIntArgb })
-            canvas.restoreToCount(checkpoint)
-            return
-        }
-        if (remaining == null && x == 0f && y == 0f) {
-            renderer.draw(canvas, stroke, transform)
+    // Packed stroke meshes can produce long spikes on hardware canvases after pen-up.
+    // All supported brushes use a solid fill. Reuse the visible outline used for hit testing.
+    fun draw(canvas: Canvas, paint: Paint) {
+        paint.color = brush.colorIntArgb
+        if (x == 0f && y == 0f) {
+            canvas.drawPath(shape, paint)
             return
         }
         val checkpoint = canvas.save()
         try {
             canvas.translate(x, y)
-            if (remaining != null) canvas.clipPath(remaining)
-            renderer.draw(canvas, stroke, Matrix(transform).apply { preTranslate(x, y) })
+            canvas.drawPath(shape, paint)
         } finally {
             canvas.restoreToCount(checkpoint)
         }
