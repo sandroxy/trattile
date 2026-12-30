@@ -221,6 +221,36 @@ final class InkTests: XCTestCase {
         player.removeFromSuperview()
     }
 
+    @MainActor func testLoopKeepsOnlyInkBeforeTheSelectedRange() async throws {
+        let data = InkSnapshot(page: page, revision: 3,
+                               drawing: PKDrawing(strokes: [line(y: 140), line(y: 460), line(y: 780)]))
+        let player = InkReplay(snapshot: data)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
+        window.addSubview(player)
+        player.frame = window.bounds
+        player.layoutIfNeeded()
+        let layer = try XCTUnwrap(player.subviews.first as? UIImageView)
+        try player.setRange(fromMillis: 160, toMillis: player.durationMillis)
+        for _ in 0..<200 where layer.image == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        let first = try XCTUnwrap(layer.image)
+        player.isLooping = true
+        try player.seek(toMillis: 480)
+        for _ in 0..<200 where layer.image === first { try await Task.sleep(nanoseconds: 10_000_000) }
+        let later = try XCTUnwrap(layer.image)
+        XCTAssertGreaterThan(try bounds(XCTUnwrap(later.cgImage)).height, 50)
+        XCTAssertTrue(player.play())
+        // Inspect the very first frame of the new iteration, before the worker can respond.
+        player.advance(player.endMillis + 1)
+        player.pause()
+        XCTAssertEqual(player.completedStrokes, 1)
+        let visible = try XCTUnwrap(layer.image)
+        XCTAssertEqual(try bounds(XCTUnwrap(visible.cgImage)), try bounds(XCTUnwrap(first.cgImage)))
+        player.resetRange()
+        try player.seek(toMillis: 0)
+        XCTAssertNil(layer.image)
+        player.removeFromSuperview()
+    }
+
     @MainActor func testReplaySeeksToLatestFrameAfterLongStroke() async throws {
         let points = (0...20).map { i in
             PKStrokePoint(location: CGPoint(x: 160 + i * 80, y: 180), timeOffset: Double(i) / 10,

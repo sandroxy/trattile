@@ -31,6 +31,8 @@ import PencilKit
     private let current = UIImageView()
     private let cover = CAShapeLayer()
     private var rendered: ReplayFrame?
+    // Only strokes preceding the range are safe to show while seeking backwards.
+    private var rangePrefix: (key: ReplayFrame.Key, image: UIImage)?
     private var rendering = false
     private var target: ReplayFrame.Key?
     private var scale: CGFloat = 0
@@ -74,6 +76,7 @@ import PencilKit
             pause()
             target = nil
             rendered = nil
+            rangePrefix = nil
             prefix.image = nil
             current.image = nil
         } else { setNeedsLayout() }
@@ -158,6 +161,7 @@ import PencilKit
         guard fromMillis >= 0, fromMillis < toMillis, toMillis <= durationMillis else {
             throw InkFailure.invalidConfiguration
         }
+        rangePrefix = nil
         startMillis = fromMillis
         endMillis = toMillis
         stop()
@@ -165,6 +169,7 @@ import PencilKit
     }
 
     public func resetRange() {
+        rangePrefix = nil
         startMillis = 0
         endMillis = durationMillis
         stop()
@@ -184,12 +189,15 @@ import PencilKit
         let limit = min(4096 / max(page.width, page.height), sqrt(2_400_000 / (page.width * page.height)))
         let key = ReplayFrame.Key(count: completedStrokes, scale: min(limit, scale * traitCollection.displayScale))
         target = key
+        if rangePrefix?.key.scale != key.scale { rangePrefix = nil }
         if let rendered, rendered.key == key {
             updateMask(rendered)
             return
         }
         // A backward seek must never leave later strokes visible while the worker is busy.
-        if let rendered, rendered.key.count > key.count { prefix.image = nil }
+        if let rendered, rendered.key.count > key.count {
+            prefix.image = rangePrefix?.image
+        }
         current.isHidden = true
         guard !rendering else { return }
         rendering = true
@@ -201,7 +209,6 @@ import PencilKit
                 guard let target = self.target else { return }
                 if key == target {
                     self.rendered = result
-                    self.prefix.image = result.prefix
                     self.current.image = result.active
                     self.updateMask(result)
                 } else { self.refresh() }
@@ -210,7 +217,11 @@ import PencilKit
     }
 
     private func updateMask(_ frame: ReplayFrame) {
-        if prefix.image == nil { prefix.image = frame.prefix }
+        if prefix.image !== frame.prefix { prefix.image = frame.prefix }
+        if startMillis > 0, rangePrefix == nil, let image = frame.prefix,
+           frame.key.count == timeline.completed(startMillis) {
+            rangePrefix = (frame.key, image)
+        }
         let index = frame.key.count
         guard let reveal = frame.reveal, positionMillis > timeline.start(index) else {
             current.isHidden = true
