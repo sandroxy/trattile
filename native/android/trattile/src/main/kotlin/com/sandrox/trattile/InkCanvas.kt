@@ -34,6 +34,10 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     private var preview: InkSnapshot? = null
     private var slider: HistorySlider? = null
     private var contact: InkContact? = null
+    enum class InputIssue { INVALID_SAMPLE, GEOMETRY }
+    /** Latest interruption in this session. Contains no input samples. */
+    var lastInputIssue: InputIssue? = null
+        private set
     private var interrupted = false
     private var selection: InkSelection? = null
     private var unit = 1f
@@ -155,7 +159,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        if (!isEnabled || !event.isPen(0)) return super.onHoverEvent(event)
+        if (!isEnabled || interrupted || preview != null || !event.isPen(0)) return super.onHoverEvent(event)
         cursor.setEmpty()
         if (event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && visiblePage.contains(event.x, event.y)) {
             val size = when (val item = event.selected(0)) {
@@ -172,7 +176,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (preview != null) return false
+        if (preview != null || interrupted) return false
         val action = event.actionMasked
         val first = action == MotionEvent.ACTION_DOWN
         val replaceFinger = action == MotionEvent.ACTION_POINTER_DOWN &&
@@ -203,8 +207,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         }
         if (release && index != event.actionIndex) return true
         if (!input.append(event, index, release)) {
-            interrupted = true
-            cancelInput()
+            interrupt(InputIssue.INVALID_SAMPLE)
             return true
         }
         if (release) {
@@ -216,7 +219,8 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
                     null
                 }
             } catch (_: InkException) {
-                interrupted = true
+                interrupt(InputIssue.GEOMETRY)
+                return true
             }
             dry.invalidate()
             invalidate()
@@ -224,6 +228,22 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         live.invalidate()
         if (release || first || replaceFinger) notifyState()
         return true
+    }
+
+    private fun interrupt(issue: InputIssue) {
+        lastInputIssue = issue
+        interrupted = true
+        contact = null
+        resetOverlays()
+        invalidate()
+        notifyState()
+    }
+
+    /** Acknowledge an interrupted gesture. Preserve the confirmed revision and both history stacks. */
+    fun resumeInput() {
+        if (!interrupted) return
+        interrupted = false
+        notifyState()
     }
 
     private fun applyStroke(input: InkContact) {

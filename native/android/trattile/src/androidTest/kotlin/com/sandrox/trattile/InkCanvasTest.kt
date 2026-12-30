@@ -128,6 +128,67 @@ class InkCanvasTest {
         }
     }
 
+    @Test fun interruptedGestureRequiresExplicitResumeAndKeepsBothHistoryStacks() = editing {
+        ui {
+            line(100f, 90f)
+            line(100f, 150f)
+            editor.undo { it.getOrThrow() }
+            val saved = editor.committed
+            val notifications = mutableListOf<InkState>()
+            editor.onStateChange = { notifications += it }
+            touch(MotionEvent.ACTION_DOWN, 50f, 60f)
+            touch(MotionEvent.ACTION_MOVE, 100000f, 60f)
+            assertEquals(InkCanvas.InputIssue.INVALID_SAMPLE, editor.lastInputIssue)
+            assertTrue(notifications.last().interrupted)
+            assertFalse(editor.state.isDrawing)
+            var rejected = 0
+            for (command in listOf(editor::finish, editor::undo, editor::redo, editor::clear)) {
+                command {
+                    assertEquals(InkFailure.INTERRUPTED, (it.exceptionOrNull() as InkException).reason)
+                    rejected++
+                }
+            }
+            assertEquals(4, rejected)
+            assertSame(saved, editor.committed)
+            editor.resumeInput()
+            val count = notifications.size
+            editor.resumeInput()
+            assertEquals(count, notifications.size)
+            assertFalse(notifications.last().interrupted)
+            assertSame(saved, editor.committed)
+            assertTrue(editor.state.canRedo && editor.state.canUndo)
+            editor.redo { assertEquals(2, it.getOrThrow().strokeCount) }
+            line(100f, 260f)
+            assertEquals(3, editor.committed.strokeCount)
+        }
+    }
+
+    @Test fun signatureResumeDoesNotFinishOrClearEarlierInk() = editing {
+        lateinit var pad: SignaturePad
+        ui {
+            pad = SignaturePad(root.context, page)
+            pad.onFinish = { fail("Resuming must not deliver a signature") }
+            root.removeView(editor)
+            editor = pad.canvas
+            root.addView(pad)
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        ui {
+            val x = editor.width / 2f
+            val y = editor.height / 2f
+            line(x, y)
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            touch(MotionEvent.ACTION_MOVE, Float.NaN, y)
+            assertTrue(editor.state.interrupted)
+            val resume = (0 until pad.childCount).map(pad::getChildAt)
+                .filterIsInstance<android.widget.Button>().single { it.isShown }
+            assertTrue(resume.performClick())
+            assertFalse(editor.state.interrupted)
+            assertFalse(resume.isShown)
+            editor.undo { assertEquals(0, it.getOrThrow().strokeCount) }
+        }
+    }
+
     @Test fun dotAlignmentCropAndReattachment() = editing {
         val dot = complete { done ->
             touch(MotionEvent.ACTION_DOWN, 720f, 135f)

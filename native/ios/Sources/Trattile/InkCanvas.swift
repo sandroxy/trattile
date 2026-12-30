@@ -394,6 +394,25 @@ private final class WritingSurface: PKCanvasView {
         guard let request = waiting, released > 0 else { return }
         lastInputIssue = InputIssue(cause: .confirmationTimeout, edit: request.edit, pendingCount: released)
         timeout = nil
+        replaceInputSurface()
+        if request.edit == .clear {
+            settle()
+        } else {
+            waiting = nil
+            notify()
+            request.completion(.failure(.interrupted))
+        }
+    }
+
+    /// Acknowledge an interrupted gesture. Keep confirmed strokes and both history stacks.
+    public func resumeInput() {
+        guard interrupted, window != nil else { return }
+        interrupted = false
+        replaceInputSurface()
+        notify()
+    }
+
+    private func replaceInputSurface() {
         // An end without a corresponding change can be a rejected touch. Retire
         // its input source so a late callback cannot append to a new drawing.
         systemTools.detach()
@@ -406,13 +425,6 @@ private final class WritingSurface: PKCanvasView {
         released = 0
         lastEndMayCancel = false
         installSurface()
-        if request.edit == .clear {
-            settle()
-        } else {
-            waiting = nil
-            notify()
-            request.completion(.failure(.interrupted))
-        }
     }
 
     private func settle() {
@@ -449,6 +461,7 @@ private final class WritingSurface: PKCanvasView {
         timeout = nil
         let request = waiting
         waiting = nil
+        inputNeedsUpdate = true
         configureInput()
         notify()
         request?.completion(.failure(.interrupted))

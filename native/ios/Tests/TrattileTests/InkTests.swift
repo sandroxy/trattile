@@ -165,6 +165,70 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(editor.lastInputIssue?.edit, .finish)
         XCTAssertEqual(editor.committed.strokeCount, 2)
         XCTAssertTrue(editor.state.interrupted)
+        editor.resumeInput()
+        XCTAssertTrue(editor.state.interrupted)
+        window.addSubview(editor)
+        editor.resumeInput()
+        XCTAssertFalse(editor.state.interrupted)
+        XCTAssertEqual(editor.committed.strokeCount, 2)
+    }
+
+    @MainActor func testRecoveryPreservesConfirmedHistoryAndRejectsLateInk() throws {
+        let editor = InkCanvas(page: page)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 240))
+        window.addSubview(editor)
+        for i in 1...2 {
+            editor.penBegan()
+            editor.penEnded(cancelled: false)
+            editor.drawingChanged(PKDrawing(strokes: Array([line(), line(y: 140)].prefix(i))))
+        }
+        editor.undo { _ in }
+        let revision = editor.committed.revision
+        let old = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        let callbacks = try XCTUnwrap(old.delegate)
+        editor.penBegan()
+        editor.drawingChanged(PKDrawing(strokes: [line(), line(), line()]))
+        XCTAssertTrue(editor.state.interrupted)
+        XCTAssertEqual(editor.lastInputIssue?.cause, .unexpectedAppend)
+        editor.finish { result in
+            guard case .failure(.interrupted) = result else { return XCTFail("Expected interruption") }
+        }
+        editor.resumeInput()
+        XCTAssertFalse(editor.state.interrupted)
+        XCTAssertTrue(editor.state.canUndo && editor.state.canRedo)
+        XCTAssertNil(old.superview)
+        old.drawing = PKDrawing(strokes: [line(), line(), line()])
+        callbacks.canvasViewDrawingDidChange?(old)
+        editor.resumeInput()
+        XCTAssertEqual(editor.committed.revision, revision)
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+        editor.redo { XCTAssertEqual(try? $0.get().strokeCount, 2) }
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        editor.drawingChanged(PKDrawing(strokes: [line(), line(), line()]))
+        XCTAssertEqual(editor.committed.strokeCount, 3)
+    }
+
+    @MainActor func testSignatureResumeDoesNotSubmitAnInterruptedEdit() throws {
+        let pad = SignaturePad(initial: InkSnapshot(page: page, revision: 1, drawing: PKDrawing(strokes: [line()])))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 240))
+        window.addSubview(pad)
+        let resume = try XCTUnwrap(pad.subviews.compactMap { $0 as? UIButton }.first {
+            $0.accessibilityIdentifier == "trattile.resume"
+        })
+        pad.onFinish = { _ in XCTFail("Resume must not submit a signature") }
+        XCTAssertTrue(resume.isHidden)
+        pad.canvas.penBegan()
+        pad.canvas.drawingChanged(PKDrawing(strokes: [line(), line(), line()]))
+        XCTAssertFalse(resume.isHidden)
+        XCTAssertTrue(resume.isEnabled)
+        XCTAssertNotNil(pad.canvas.window)
+        // Swift package logic tests run without an application to dispatch target-actions.
+        let action = try XCTUnwrap(resume.actions(forTarget: pad, forControlEvent: .touchUpInside)?.first)
+        _ = pad.perform(NSSelectorFromString(action))
+        XCTAssertTrue(resume.isHidden)
+        XCTAssertFalse(pad.canvas.state.interrupted)
+        XCTAssertEqual(pad.canvas.committed.revision, 1)
     }
 
     @MainActor func testClearAfterUnmatchedToolEndRemainsEditable() async throws {

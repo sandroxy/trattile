@@ -21,6 +21,7 @@ import UIKit
     private let header = UIStackView()
     private let actions = UIStackView()
     private let hint = UILabel()
+    private let resume = UIButton(type: .system)
     private let done = UIButton(type: .system)
     private let undo = UIButton(type: .system)
     private let redo = UIButton(type: .system)
@@ -58,6 +59,9 @@ import UIKit
         canvas.enableHistorySlider(on: undo)
         canvas.enableHistorySlider(on: redo)
         configure(clear, text("Clear", "清空"), "clear", #selector(clearInk))
+        configure(resume, text("Last edit interrupted. Tap to resume", "上次操作中断，点此继续书写"),
+                  "resume", #selector(resumeInput))
+        addSubview(resume)
         configure(tools, nil, "tools", #selector(showTools))
         configure(drawingTools, nil, "drawingTools", #selector(togglePicker))
         drawingTools.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
@@ -142,6 +146,7 @@ import UIKit
         let barWidth = min(w, max(size.width, 300))
         actions.frame = CGRect(x: (bounds.width - barWidth) / 2, y: paper.frame.maxY + (compact ? 0 : 8),
                                width: barWidth, height: 48)
+        resume.frame = actions.frame
         hint.isHidden = compact
         hint.frame = CGRect(x: inset, y: actions.frame.maxY + 12, width: w, height: 24)
     }
@@ -149,6 +154,9 @@ import UIKit
     private func refresh() {
         let state = canvas.state
         let enabled = !working && !cancelled && !state.interrupted && !state.isDrawing
+        actions.isHidden = state.interrupted
+        resume.isHidden = !state.interrupted
+        resume.isEnabled = !working && !cancelled
         done.isEnabled = enabled && (state.strokeCount > 0 || state.isSettling)
         undo.isEnabled = enabled && (state.canUndo || state.isSettling)
         redo.isEnabled = enabled && state.canRedo && !state.isSettling
@@ -205,6 +213,7 @@ import UIKit
         onCancel?()
     }
 
+    @objc private func resumeInput() { canvas.resumeInput() }
     @objc private func submit() { performEdit(deliver: true, canvas.finish) }
     @objc private func undoEdit() { performEdit(deliver: false, canvas.undo) }
     @objc private func redoEdit() { performEdit(deliver: false, canvas.redo) }

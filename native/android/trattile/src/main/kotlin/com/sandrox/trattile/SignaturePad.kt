@@ -60,6 +60,9 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
     private val tools = button(text("Tools", "工具")) {
         palette.show(allowsExtendedTools) { refresh() }
     }
+    private val resume = button(text("Last edit interrupted. Tap to resume", "上次操作中断，点此继续书写")) {
+        canvas.resumeInput()
+    }
     private val done = button(text("Done", "完成")) { edit(true, canvas::finish) }
     private val undo = button(text("Undo", "撤销")) { edit(false, canvas::undo) }
     private val redo = button(text("Redo", "重做")) { edit(false, canvas::redo) }
@@ -113,6 +116,7 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
         addView(header)
         addView(paper)
         addView(actions)
+        addView(resume)
         addView(hint)
         canvas.enableHistorySlider(undo)
         canvas.enableHistorySlider(redo)
@@ -135,6 +139,7 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
         size(header, available, dp(48))
         size(paper, (page.width * scale).roundToInt(), (page.height * scale).roundToInt())
         size(actions, maxOf(paper.measuredWidth, minOf(available, dp(240))), dp(48))
+        size(resume, available, dp(48))
         size(hint, available, dp(28))
         hint.visibility = if (compact) GONE else VISIBLE
         setMeasuredDimension(w, h)
@@ -149,12 +154,16 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
         place(header, 0)
         place(paper, if (compact) dp(50) else maxOf(dp(74), ((height - paper.measuredHeight - dp(56)) * 0.42f).toInt()))
         place(actions, paper.bottom + if (compact) 0 else dp(8))
+        place(resume, actions.top)
         place(hint, actions.bottom + dp(12))
     }
 
     private fun refresh() {
         val state = canvas.state
         val enabled = !working && !cancelled && !state.interrupted && !state.isDrawing
+        actions.visibility = if (state.interrupted) INVISIBLE else VISIBLE
+        resume.visibility = if (state.interrupted) VISIBLE else GONE
+        resume.isEnabled = !working && !cancelled
         tools.isEnabled = enabled
         tools.text = when ((canvas.tool as? InkTool.Eraser)?.mode) {
             EraserMode.STROKE -> text("Stroke", "整笔橡皮")
