@@ -43,6 +43,8 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     private var unit = 1f
     private var outline = guidePaint(unit)
     private val cursor = RectF()
+    private var ruler = InkRuler(initial.page.width / 2f, initial.page.height / 2f)
+    private val rulerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     // Separate display lists keep confirmed geometry out of the per-sample draw path.
@@ -55,6 +57,10 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
             val checkpoint = canvas.save()
             canvas.concat(transform)
             canvas.clipRect(committed.pageRect())
+            if (guide == InkGuide.RULER && preview == null && tool is InkTool.Pen &&
+                (input == null || input.guided != null)) {
+                (input?.guided?.pose ?: ruler).draw(canvas, committed.pageRect(), unit, rulerPaint)
+            }
             if (input == null) {
                 selection?.let { canvas.drawRect(it.bounds, outline) }
                 if (!cursor.isEmpty) {
@@ -113,6 +119,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
             field = value
             if (value && contact?.stylus == false) cancelInput()
         }
+    internal val acceptsTools get() = !interrupted && contact == null && preview == null
     var onStateChange: ((InkState) -> Unit)? = null
 
     /** Last confirmed version, even during a gesture. Use finish for delivery. */
@@ -189,7 +196,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
             parent?.requestDisallowInterceptTouchEvent(true)
             val chosen = event.selected(i)
             val guided = if (guide != InkGuide.FREEHAND && chosen is InkTool.Pen) {
-                GuideContact(guide, chosen, selection, committed.pageRect(), unit)
+                GuideContact(guide, chosen, selection, committed.pageRect(), unit, ruler)
             } else null
             contact = InkContact(event, chosen, inverse, guided)
             invalidate()
@@ -213,8 +220,15 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         if (release) {
             contact = null
             try {
-                selection = if (input.guided != null) input.guided.commit(history, input.type)
-                else {
+                selection = if (input.guided != null) {
+                    val before = committed
+                    val next = input.guided.commit(history, input.type)
+                    input.guided.pose?.let { ruler = it }
+                    if (before !== committed && input.guided.guide != InkGuide.LASSO) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    next
+                } else {
                     applyStroke(input)
                     null
                 }
@@ -280,6 +294,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         if (preview == null) return
         slider = null
         preview = null
+        live.invalidate()
         history.seek(offset)
         dry.invalidate()
         notifyState()

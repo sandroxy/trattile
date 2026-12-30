@@ -68,12 +68,19 @@ import UIKit
         drawingTools.setImage(UIImage(systemName: "pencil.tip.crop.circle.fill"), for: .selected)
         drawingTools.accessibilityLabel = text("Drawing tools", "绘图工具")
         drawingTools.isHidden = true
-        tools.accessibilityLabel = text("Choose tool", "选择工具")
+        tools.accessibilityLabel = text("Pen and erasers", "画笔和橡皮")
         var style = UIButton.Configuration.plain()
         style.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
         style.imagePlacement = .trailing
         style.imagePadding = 4
         style.contentInsets = .zero
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            style.titleTextAttributesTransformer = .init { input in
+                var value = input
+                value.font = UIFont.preferredFont(forTextStyle: .subheadline)
+                return value
+            }
+        }
         tools.configuration = style
         clear.tintColor = .systemRed
         done.titleLabel?.font = .preferredFont(forTextStyle: .headline)
@@ -92,6 +99,15 @@ import UIKit
         }
         [cancel, title, done].forEach(header.addArrangedSubview)
         [tools, drawingTools, undo, redo, clear].forEach(actions.addArrangedSubview)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            actions.distribution = .fill
+            for button in [drawingTools, redo, clear] {
+                let width = button.widthAnchor.constraint(equalTo: undo.widthAnchor)
+                width.priority = .defaultHigh
+                width.isActive = true
+            }
+            tools.widthAnchor.constraint(equalTo: undo.widthAnchor, multiplier: 1.95).isActive = true
+        }
         hint.font = .preferredFont(forTextStyle: .subheadline)
         hint.textColor = .secondaryLabel
         hint.textAlignment = .center
@@ -170,10 +186,10 @@ import UIKit
             canvas.tool.guide != nil ? (chinese ? "图形" : "Shape") :
             canvas.tool.eraserMode == .partial ? (chinese ? "局部擦" : "Partial") :
             erasing ? (chinese ? "橡皮" : "Eraser") : (chinese ? "画笔" : "Pen")
-        if tools.configuration?.title != toolName {
-            tools.configuration?.title = toolName
-            tools.accessibilityValue = toolName
-        }
+        let phonePen = UIDevice.current.userInterfaceIdiom == .phone && canvas.tool.brush != nil && canvas.tool.guide == nil
+        let title = phonePen ? (chinese ? "画笔与橡皮" : "Pen / Eraser") : toolName
+        if tools.configuration?.title != title { tools.configuration?.title = title }
+        tools.accessibilityValue = toolName
     }
 
     @objc private func showTools() {

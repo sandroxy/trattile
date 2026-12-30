@@ -485,6 +485,64 @@ class InkCanvasTest {
         assertTrue(loaded.render(960, 540).getPixel(110, 100) ushr 24 > 0)
     }
 
+    @Test fun shortcutsKeepCustomInkAndIndependentEraserSizes() = editing {
+        ui {
+            val custom = InkTool.Pen(22f, 0x8044aa57.toInt(), InkBrush.SHADING)
+            editor.tool = custom
+            editor.guide = InkGuide.RECTANGLE
+            val palette = InkPalette(editor)
+            palette.selectEraser(EraserMode.PARTIAL)
+            editor.tool = InkTool.Eraser(11f, EraserMode.PARTIAL)
+            palette.selectEraser(EraserMode.STROKE)
+            assertEquals(InkTool.Eraser(), editor.tool)
+            editor.tool = InkTool.Eraser(125f)
+            palette.selectEraser(EraserMode.PARTIAL)
+            assertEquals(InkTool.Eraser(11f, EraserMode.PARTIAL), editor.tool)
+            palette.selectEraser(EraserMode.STROKE)
+            assertEquals(InkTool.Eraser(125f), editor.tool)
+            palette.selectPen()
+            assertEquals(custom, editor.tool)
+            assertEquals(InkGuide.FREEHAND, editor.guide)
+            touch(MotionEvent.ACTION_DOWN, 100f, 90f)
+            palette.selectEraser(EraserMode.STROKE)
+            assertEquals(custom, editor.tool)
+            touch(MotionEvent.ACTION_UP, 160f, 90f)
+            assertEquals(1, editor.committed.strokeCount)
+        }
+    }
+
+    @Test fun rulerPoseIsTemporaryAndOnlyInkIsExported() = editing {
+        ui {
+            editor.tool = InkTool.Pen(12f, kind = InkBrush.MONOLINE)
+            editor.guide = InkGuide.RULER
+            line(480f, 270f, 480f, 230f)
+            assertFalse(editor.state.canUndo)
+            touch(MotionEvent.ACTION_DOWN, 480f, 230f)
+            touch(MotionEvent.ACTION_MOVE, 480f, 340f)
+            touch(MotionEvent.ACTION_CANCEL, 480f, 340f)
+            assertEquals(0, editor.committed.strokeCount)
+            val unit = editor.resources.displayMetrics.density
+            val edge = 230f - 16f * unit
+            line(200f, edge, 700f, edge - 35)
+            val first = editor.committed
+            assertEquals(1, first.strokeCount)
+            val bounds = first.inkBounds!!
+            assertEquals(2 * edge - 6, bounds.centerY(), 2f)
+            assertTrue(bounds.height() < 16)
+            val image = first.render(960, 540)
+            assertEquals(0, image.getPixel(480, 230))
+            assertTrue(image.sameAs(InkSnapshot.restore(page, first.draft()).render(960, 540)))
+            line(480f + 960f * 0.42f - unit * 16, 230f, 480f, 435f)
+            assertSame(first, editor.committed)
+            line(220f, 85f, 245f, 410f)
+            assertEquals(2, editor.committed.strokeCount)
+            val final = editor.committed.strokes.last().bounds
+            assertTrue(final.width() < 16 && final.height() > 600)
+            editor.undo { assertTrue(it.getOrThrow().render(960, 540).sameAs(image)) }
+            editor.undo { assertEquals(0, it.getOrThrow().strokeCount) }
+        }
+    }
+
     @Test fun shapedMarksMoveWithTheirCutsAsOneEdit() = editing {
         val before = complete {
             editor.tool = InkTool.Pen(30f, kind = InkBrush.MONOLINE)

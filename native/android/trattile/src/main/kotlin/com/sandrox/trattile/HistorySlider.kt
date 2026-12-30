@@ -1,5 +1,6 @@
 package com.sandrox.trattile
 
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +27,7 @@ internal class HistorySlider(private val editor: InkCanvas, private val range: I
         val config = editor.resources.configuration
         val chinese = config.locale.language == "zh"
         val dark = config.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val accent = if (dark) 0xffb5c6ff.toInt() else 0xff274db5.toInt()
         val label = TextView(context).apply {
             gravity = Gravity.CENTER
             textSize = 14f
@@ -36,6 +38,8 @@ internal class HistorySlider(private val editor: InkCanvas, private val range: I
         }
         val seek = SeekBar(context).apply {
             contentDescription = if (chinese) "编辑历史" else "Edit history"
+            progressTintList = ColorStateList.valueOf(accent)
+            thumbTintList = ColorStateList.valueOf(accent)
             max = range.last - range.first
             progress = -range.first
             update(progress)
@@ -53,6 +57,12 @@ internal class HistorySlider(private val editor: InkCanvas, private val range: I
         val apply = Button(context).apply {
             isAllCaps = false
             text = if (chinese) "应用" else "Apply"
+            setTextColor(Color.WHITE)
+            stateListAnimator = null
+            background = GradientDrawable().apply {
+                setColor(0xff3055bd.toInt())
+                cornerRadius = dp(14).toFloat()
+            }
             setPadding(0, 0, 0, 0)
             setOnClickListener { selected = range.first + seek.progress; dismiss() }
         }

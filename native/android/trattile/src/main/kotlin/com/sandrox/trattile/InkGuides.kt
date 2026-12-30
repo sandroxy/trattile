@@ -11,7 +11,7 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import kotlin.math.ceil
 
-enum class InkGuide { FREEHAND, LINE, RECTANGLE, ELLIPSE, LASSO }
+enum class InkGuide { FREEHAND, LINE, RECTANGLE, ELLIPSE, LASSO, RULER }
 
 /** Page-local, ephemeral selection. Only a completed drag enters history. */
 internal class InkSelection(val marks: Set<InkMark>) {
@@ -31,8 +31,10 @@ internal class InkSelection(val marks: Set<InkMark>) {
 
 internal class GuideContact(
     val guide: InkGuide, private val pen: InkTool.Pen, private val selected: InkSelection?,
-    private val page: RectF, private val unit: Float
+    private val page: RectF, private val unit: Float, private val ruler: InkRuler
 ) {
+    private var drag: InkRuler.Drag? = null
+    val pose get() = drag?.pose
     private val path = Path()
     private val box = RectF()
     private var startX = Float.NaN
@@ -45,6 +47,7 @@ internal class GuideContact(
         if (startX.isNaN()) {
             startX = x
             startY = y
+            if (guide == InkGuide.RULER) drag = ruler.Drag(page, unit, pen.width, x, y)
             path.moveTo(x, y)
             if (guide == InkGuide.LASSO && selected != null) {
                 box.set(selected.bounds)
@@ -52,6 +55,7 @@ internal class GuideContact(
                 moving = box.contains(x, y)
             }
         }
+        drag?.let { it.update(x, y, path); return }
         if (moving) {
             val bounds = requireNotNull(selected).bounds
             dx = (x - startX).coerceIn(minOf(0f, -bounds.left), maxOf(0f, page.right - bounds.right))
@@ -93,7 +97,7 @@ internal class GuideContact(
             return InkSelection(moved.values.toSet())
         }
         val measure = PathMeasure(path, false)
-        if (measure.length < unit || (guide != InkGuide.LINE && box.isEmpty)) return null
+        if (measure.length < unit || (guide != InkGuide.LINE && guide != InkGuide.RULER && box.isEmpty)) return null
         val steps = ceil(measure.length / 4).toInt().coerceIn(2, 4096)
         val point = FloatArray(2)
         val inputs = MutableStrokeInputBatch()

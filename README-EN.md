@@ -89,7 +89,13 @@ SignaturePad uses the compact set by default. Set `pad.allowsExtendedTools = tru
 
 Set `InkTool.Pen(width = 12f, argb = 0xff183458.toInt(), kind = InkBrush.NIB)` to switch brushes. Choose a pressure pen, monoline, highlighter, dashed line, broad nib or shading brush. The high byte controls opacity. Shading responds to available tilt, orientation and pressure axes. Select `InkTool.Eraser(60f, EraserMode.PARTIAL)` to remove part of a mark. The default is `STROKE`. Editable drafts retain hidden paths. Never use erasing to redact a draft.
 
-Retain an `InkPalette(editor)` and call `show()` for the tool sheet. SignaturePad limits it to the current pen and both erasers unless the host sets `allowsExtendedTools`. Set `editor.guide` with a pen for a line, rectangle, ellipse or lasso. Drag inside a selection to move it. Where reported by the device, hover previews the tool diameter and the primary stylus button or an inverted tip temporarily uses `shortcutEraser`. Long-press Undo or Redo to open the history slider, drag to preview, then apply or tap outside to cancel. Use `editor.enableHistorySlider(button)` on custom controls.
+SignaturePad exposes one-tap pen, stroke eraser and partial eraser shortcuts. It limits the tool sheet to the current pen and both erasers unless the host sets `pad.allowsExtendedTools = true`. The extended sheet includes brushes, width, RGB color and opacity. Apply confirms the settings. Tap outside or press Back to cancel.
+
+Retain an `InkPalette(editor)` and call `show()` to open the sheet. Use `selectPen()` or `selectEraser(EraserMode.PARTIAL)` for shortcuts. Pass a shared `InkPalette.Preferences()` as the second constructor argument to retain brush settings, separate eraser widths and the last three custom colors across pages. The host controls the active `editor.tool`, `editor.guide` and `editor.shortcutEraser` for each editor.
+
+Set `editor.guide` with a pen for a line, rectangle, ellipse or lasso. Drag inside a selection to move it. With `InkGuide.RULER`, drag the center to move, turn either end to rotate and draw along an edge or farther away for parallel lines. The ruler and selection bounds are editor overlays. Moving the ruler leaves history unchanged.
+
+Where reported by the device, hover previews the tool diameter and the primary stylus button or an inverted tip temporarily uses `shortcutEraser`. Long-press Undo or Redo to open the history slider, drag to preview, then apply or tap outside to cancel. Use `editor.enableHistorySlider(button)` on custom controls.
 
 ## Editing and delivery
 

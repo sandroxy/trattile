@@ -9,6 +9,7 @@ version = new groovy.json.JsonSlurper().parse(rootProject.file("../../plugin.jso
 android {
     namespace = "com.sandrox.trattile"
     compileSdk = 36
+    testOptions { targetSdk = 36 }
     defaultConfig {
         minSdk = 23
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -29,7 +29,17 @@ import kotlin.math.sqrt
 
 /** Optional tool sheet. Restricted mode keeps the host's chosen pen and offers both erasers. */
 @MainThread
-class InkPalette(private val editor: InkCanvas) {
+class InkPalette @JvmOverloads constructor(
+    private val editor: InkCanvas,
+    private val preferences: Preferences = Preferences()
+) {
+    /** Share within one document to remember brush settings across editors. Holds no views or ink. */
+    class Preferences {
+        internal val pens = mutableMapOf<InkBrush, InkTool.Pen>()
+        internal val erasers = mutableMapOf<EraserMode, InkTool.Eraser>()
+        internal val colors = mutableListOf<Int>()
+        internal var lastPen = InkTool.Pen()
+    }
     private val context = editor.context
     private val density = context.resources.displayMetrics.density
     private fun dp(n: Int) = (density * n).roundToInt()
@@ -41,9 +51,16 @@ class InkPalette(private val editor: InkCanvas) {
     private val ink get() = if (dark) Color.WHITE else 0xff192743.toInt()
     private val paper get() = if (dark) 0xff21242c.toInt() else Color.WHITE
     private val tile get() = if (dark) 0xff303541.toInt() else 0xfff0f3fa.toInt()
-    private val pens = mutableMapOf<InkBrush, InkTool.Pen>()
-    private var lastPen = editor.tool as? InkTool.Pen ?: InkTool.Pen()
+
+    /** The freehand pen restored by the pen shortcut, including its current color. */
+    private val pen: InkTool.Pen get() = editor.tool as? InkTool.Pen ?: preferences.lastPen
+    private val ready get() = editor.isAttachedToWindow && editor.isEnabled && editor.acceptsTools
+    private val swatches = listOf(0x182338, 0x2858ca, 0x007864, 0xd64033, 0xffb900, 0x823bc0)
     private var popup: PopupWindow? = null
+
+    init {
+        (editor.tool as? InkTool.Pen)?.let { preferences.lastPen = it }
+    }
 
     private fun background(fill: Int, radius: Int, focus: Boolean = false) = GradientDrawable().apply {
         cornerRadius = dp(radius).toFloat()
@@ -51,25 +68,59 @@ class InkPalette(private val editor: InkCanvas) {
         if (focus) setStroke(dp(2), accent)
     }
 
+    /** Return to freehand without forgetting the selected brush or its attributes. */
+    fun selectPen() {
+        if (!ready || popup != null) return
+        editor.tool = pen
+        editor.guide = InkGuide.FREEHAND
+    }
+
+    /** Switch in one tap. Keep the two eraser diameters independent. */
+    fun selectEraser(mode: EraserMode) {
+        if (!ready || popup != null) return
+        preferences.lastPen = pen
+        val last = editor.shortcutEraser
+        preferences.erasers[last.mode] = last
+        editor.tool = preferences.erasers[mode] ?: last.copy(mode = mode)
+    }
+
+    /** Name of the active guide for a compact tools button. */
+    val guideLabel: String? get() = name(editor.guide)
+
+    private fun name(guide: InkGuide): String? = when (guide) {
+        InkGuide.FREEHAND -> null
+        InkGuide.LINE -> text("Line", "直线")
+        InkGuide.RECTANGLE -> text("Box", "矩形")
+        InkGuide.ELLIPSE -> text("Oval", "椭圆")
+        InkGuide.RULER -> text("Ruler", "直尺")
+        InkGuide.LASSO -> text("Lasso", "套索")
+    }
+
     fun dismiss() { popup?.dismiss() }
 
     /** An outside tap or Back discards the sheet's pending choices. */
     @JvmOverloads
     fun show(extended: Boolean = true, onApply: () -> Unit = {}) {
-        if (!editor.isAttachedToWindow || !editor.isEnabled || editor.state.isDrawing ||
-            editor.state.interrupted || popup != null) return
-        val pending = pens.toMutableMap()
-        var pen = editor.tool as? InkTool.Pen ?: lastPen
+        if (!ready || popup != null) return
+        val pending = preferences.pens.toMutableMap()
+        val erasers = preferences.erasers.toMutableMap()
+        var pen = this.pen
         val initial = if (pen.kind == InkBrush.PEN) pen else pending[InkBrush.PEN] ?: InkTool.Pen()
         var eraser = editor.shortcutEraser
         var erasing = editor.tool is InkTool.Eraser
         var guide = editor.guide
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(16))
+            setPadding(dp(12), 0, dp(12), dp(12))
+        }
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             background = background(paper, 22)
             clipToOutline = true
+            isClickable = true
+            elevation = dp(12).toFloat()
         }
+        val scroll = ScrollView(context).apply { addView(panel) }
         fun row() = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             panel.addView(this, -1, -2)
@@ -89,6 +140,7 @@ class InkPalette(private val editor: InkCanvas) {
             isAllCaps = false
             textSize = 13f
             setPadding(0, 0, 0, 0)
+            stateListAnimator = null
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 tap()
@@ -100,7 +152,12 @@ class InkPalette(private val editor: InkCanvas) {
                 background = background(if (isSelected) 0x244b73ff else tile, 12, isSelected)
             }
         }
-        val top = row()
+        val top = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(9), dp(12), dp(6))
+        }
+        card.addView(top, -1, -2)
+        card.addView(scroll, -1, -2)
         top.item(title(text("Drawing tools", "绘图工具")).apply {
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
@@ -108,14 +165,26 @@ class InkPalette(private val editor: InkCanvas) {
         top.item(Button(context).apply {
             isAllCaps = false
             text = text("Apply", "应用")
+            stateListAnimator = null
             setTextColor(Color.WHITE)
             background = background(0xff3055bd.toInt(), 14)
             setOnClickListener {
                 dismiss()
-                if (!editor.isAttachedToWindow || editor.state.isDrawing || !editor.isEnabled) return@setOnClickListener
-                pending[pen.kind] = pen
-                if (extended) pens.putAll(pending)
-                lastPen = pen
+                if (!ready) return@setOnClickListener
+                if (extended) {
+                    pending[pen.kind] = pen
+                    preferences.pens.putAll(pending)
+                    val rgb = pen.argb and 0xffffff
+                    if (!erasing && guide != InkGuide.LASSO && rgb !in swatches) {
+                        val recent = preferences.colors
+                        recent.remove(rgb)
+                        recent.add(0, rgb)
+                        if (recent.size > 3) recent.removeAt(3)
+                    }
+                }
+                erasers[eraser.mode] = eraser
+                preferences.erasers.putAll(erasers)
+                preferences.lastPen = pen
                 editor.tool = if (erasing) eraser else pen
                 editor.guide = if (erasing) InkGuide.FREEHAND else guide
                 onApply()
@@ -123,7 +192,9 @@ class InkPalette(private val editor: InkCanvas) {
         })
 
         val sample = Preview()
-        panel.addView(sample, -1, dp(64))
+        panel.addView(sample, LinearLayout.LayoutParams(-1, dp(56)).apply {
+            setMargins(dp(3), 0, dp(3), dp(6))
+        })
         refreshers.add { sample.update(if (erasing) eraser else pen) }
 
         if (extended) {
@@ -146,52 +217,45 @@ class InkPalette(private val editor: InkCanvas) {
         val eraseRow = row()
         if (!extended) eraseRow.item(button(text("Pen", "画笔"), { !erasing }) { erasing = false })
         for (mode in EraserMode.entries) {
-            val label = if (mode == EraserMode.PARTIAL) text("Partial", "局部橡皮") else text("Stroke", "整笔橡皮")
+            val label = when (mode) {
+                EraserMode.PARTIAL -> text("Partial eraser", "局部橡皮")
+                EraserMode.STROKE -> text("Stroke eraser", "整笔橡皮")
+            }
             eraseRow.item(button(label, { erasing && eraser.mode == mode }) {
-                eraser = eraser.copy(mode = mode)
+                erasers[eraser.mode] = eraser
+                eraser = erasers[mode] ?: eraser.copy(mode = mode)
                 erasing = true
                 guide = InkGuide.FREEHAND
             })
         }
         if (extended) {
             val guides = row()
-            val names = listOf(text("Line", "直线"), text("Box", "矩形"), text("Oval", "椭圆"), text("Lasso", "套索"))
-            for ((i, value) in InkGuide.entries.drop(1).withIndex()) {
-                guides.item(button(names[i], { guide == value && !erasing }) {
+            for (value in listOf(InkGuide.LINE, InkGuide.RECTANGLE, InkGuide.ELLIPSE, InkGuide.RULER, InkGuide.LASSO)) {
+                guides.item(button(requireNotNull(name(value)), { guide == value && !erasing }) {
                     guide = if (guide == value) InkGuide.FREEHAND else value
                     erasing = false
                 })
             }
-            val colors = row()
-            val swatches = listOf(0x182338, 0x2858ca, 0x007864, 0xd64033, 0xffb900, 0x823bc0)
-            val labels = listOf(text("Ink", "墨黑"), text("Blue", "蓝色"), text("Green", "绿色"),
-                text("Red", "红色"), text("Gold", "金色"), text("Purple", "紫色"))
-            swatches.forEachIndexed { index, rgb ->
-                val chip = Button(context).apply {
-                    contentDescription = labels[index]
-                    setPadding(0, 0, 0, 0)
-                    setTextColor(if (index == 4) Color.BLACK else Color.WHITE)
-                    setOnClickListener {
-                        pen = pen.copy(argb = (pen.argb and -0x1000000) or rgb)
-                        erasing = false
-                        refresh()
-                    }
-                }
-                colors.item(chip)
-                refreshers.add {
-                    chip.isSelected = (pen.argb and 0xffffff) == rgb
-                    chip.text = if (chip.isSelected) "✓" else ""
-                    chip.background = background(Color.BLACK or rgb, 24).apply { setStroke(dp(1), 0x447788a2) }
-                }
+            val colors = InkColors(context, swatches, preferences.colors) { rgb ->
+                pen = pen.copy(argb = (pen.argb and -0x1000000) or rgb)
+                sample.update(pen)
             }
-            val hint = title("")
-            panel.addView(hint, -1, dp(54))
+            panel.addView(colors, -1, -2)
+            val hint = title("").apply {
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                minHeight = dp(46)
+                textSize = 14f
+            }
+            panel.addView(hint, -1, -2)
             refreshers.add {
                 val lasso = guide == InkGuide.LASSO
                 colors.visibility = if (erasing || lasso) View.GONE else View.VISIBLE
-                hint.visibility = if (erasing || lasso) View.VISIBLE else View.GONE
+                colors.select(pen.argb and 0xffffff)
+                hint.visibility = if (erasing || lasso || guide == InkGuide.RULER) View.VISIBLE else View.GONE
                 hint.text = when {
                     lasso -> text("Circle marks, then drag inside to move.", "圈住笔迹，再从框内拖动。")
+                    guide == InkGuide.RULER -> text("Drag the center to move or the ends to rotate. Draw along either edge.",
+                        "拖动尺身移动，拖两端旋转。沿任意一侧画线。")
                     eraser.mode == EraserMode.PARTIAL -> text("Erase only where the tip passes.", "只擦去笔尖经过的部分。")
                     else -> text("Remove each stroke you touch.", "擦掉碰到的整笔。")
                 }
@@ -231,38 +295,48 @@ class InkPalette(private val editor: InkCanvas) {
             if (erasing) eraser = eraser.copy(diameter = size) else pen = pen.copy(width = size)
         }
         if (extended) {
-            slider(text("Alpha", "不透明度"), 99, { !erasing && guide != InkGuide.LASSO },
-                { ((pen.argb ushr 24) / 2.55).roundToInt() - 1 },
-                { ((pen.argb ushr 24) / 2.55).roundToInt().toString() + "%" }) {
+            fun percent() = maxOf(1, ((pen.argb ushr 24) / 2.55).roundToInt())
+            slider(text("Opacity", "不透明度"), 99, { !erasing && guide != InkGuide.LASSO },
+                { percent() - 1 }, { percent().toString() + "%" }) {
                 pen = pen.copy(argb = ((it + 1) * 2.55).roundToInt().shl(24) or (pen.argb and 0xffffff))
             }
-
         }
         refresh()
-        val width = minOf(dp(390), editor.rootView.width - dp(24)).coerceAtLeast(1)
-        val scroll = ScrollView(context).apply {
-            addView(panel)
-            background = background(paper, 22)
-            clipToOutline = true
-            elevation = dp(12).toFloat()
-            isClickable = true
-        }
-        val shade = FrameLayout(context).apply {
-            setPadding(0, dp(26), 0, dp(26))
+        val width = minOf(dp(408), editor.rootView.width - dp(20)).coerceAtLeast(1)
+        // Keep the header and choices still when switching an eraser or lasso hides rows.
+        val shade = object : FrameLayout(context) {
+            private var anchor: Int? = null
+            override fun onLayout(changed: Boolean, left: Int, y: Int, right: Int, bottom: Int) {
+                super.onLayout(changed, left, y, right, bottom)
+                val preferred = anchor ?: card.top.also { anchor = it }
+                val top = minOf(preferred, height - paddingBottom - card.height)
+                card.offsetTopAndBottom(top - card.top)
+            }
+        }.apply {
+            setPadding(dp(10), dp(16), dp(10), dp(16))
             setBackgroundColor(0x75081025)
-            addView(scroll, FrameLayout.LayoutParams(width, -2, Gravity.CENTER))
+            addView(card, FrameLayout.LayoutParams(width, -2, Gravity.CENTER))
             setOnClickListener { dismiss() }
         }
         val sheet = PopupWindow(shade, -1, -1, true).apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable = true
         }
+        val resized = View.OnLayoutChangeListener { _, left, y, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - y != oldBottom - oldTop) sheet.dismiss()
+        }
+        val root = editor.rootView
+        root.addOnLayoutChangeListener(resized)
         val detach = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) = sheet.dismiss()
         }
         editor.addOnAttachStateChangeListener(detach)
-        sheet.setOnDismissListener { editor.removeOnAttachStateChangeListener(detach); popup = null }
+        sheet.setOnDismissListener {
+            root.removeOnLayoutChangeListener(resized)
+            editor.removeOnAttachStateChangeListener(detach)
+            popup = null
+        }
         popup = sheet
         sheet.showAtLocation(editor, Gravity.CENTER, 0, 0)
     }
@@ -271,15 +345,28 @@ class InkPalette(private val editor: InkCanvas) {
         private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var mark: InkMark? = null
         private val matrix = Matrix()
-        init { background = background(0xfff8f9ff.toInt(), 12) }
-        fun update(tool: InkTool) {
-            val batch = MutableStrokeInputBatch()
+        private val gap = android.graphics.Path()
+        private var radius = 0f
+        private var tool: InkTool? = null
+        private val batch = MutableStrokeInputBatch().apply {
             repeat(81) { i ->
-                batch.add(InputToolType.STYLUS, 20f + i * 3.5f, 32f + 11f * sin(i * 0.13f), i * 4L,
+                add(InputToolType.STYLUS, 20f + i * 3.5f, 32f + 11f * sin((i - 40) * 0.13f), i * 4L,
                     pressure = 0.3f + i * 0.008f, tiltRadians = 0.4f, orientationRadians = 1.1f)
             }
+        }
+        init { background = background(0xfff8f9ff.toInt(), 12) }
+
+        fun update(tool: InkTool) {
+            if (this.tool == tool) return
+            this.tool = tool
+            if (tool is InkTool.Eraser) {
+                radius = (tool.diameter * 160 / editor.committed.page.width).coerceIn(3f, 28f)
+                gap.rewind()
+                gap.addCircle(160f, 32f, radius, android.graphics.Path.Direction.CW)
+            }
             val pen = when (tool) {
-                is InkTool.Eraser -> InkTool.Pen(tool.diameter, 0x66667692, InkBrush.MONOLINE)
+                is InkTool.Eraser -> InkTool.Pen((editor.committed.page.width / 80f).coerceAtLeast(0.5f),
+                    if (tool.mode == EraserMode.STROKE) 0x4863769a else 0xff253d66.toInt(), InkBrush.MONOLINE)
                 is InkTool.Pen -> tool
             }
             val scale = 320f / editor.committed.page.width
@@ -290,7 +377,25 @@ class InkPalette(private val editor: InkCanvas) {
         override fun onDraw(canvas: Canvas) {
             matrix.setScale(width / 320f, height / 64f)
             canvas.concat(matrix)
+            val eraser = tool as? InkTool.Eraser
+            if (eraser == null) {
+                mark?.draw(canvas, inkPaint)
+                return
+            }
+            val checkpoint = canvas.save()
+            if (eraser.mode == EraserMode.PARTIAL) {
+                @Suppress("DEPRECATION")
+                canvas.clipPath(gap, android.graphics.Region.Op.DIFFERENCE)
+            }
             mark?.draw(canvas, inkPaint)
+            canvas.restoreToCount(checkpoint)
+            inkPaint.color = 0x303055bd
+            canvas.drawCircle(160f, 32f, radius, inkPaint)
+            inkPaint.style = Paint.Style.STROKE
+            inkPaint.color = 0xff3055bd.toInt()
+            inkPaint.strokeWidth = 1.2f
+            canvas.drawCircle(160f, 32f, radius, inkPaint)
+            inkPaint.style = Paint.Style.FILL
         }
     }
 }
