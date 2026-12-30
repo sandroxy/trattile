@@ -100,8 +100,21 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(try ink().midX, 250, accuracy: 1)
         pointer.end()
         XCTAssertTrue(try ink().isNull)
+        pointer.mode = .spotlight
+        pointer.begin(CGPoint(x: 160, y: 160))
+        let shade = try XCTUnwrap(renderer.image { _ in pointer.draw(pointer.bounds) }.cgImage)
+        let center = try XCTUnwrap(shade.cropping(to: CGRect(x: 144, y: 144, width: 32, height: 32)))
+        XCTAssertTrue(try bounds(center).isNull)
+        XCTAssertEqual(try bounds(shade).height, 180, accuracy: 1)
+        pointer.end()
+        XCTAssertTrue(try ink().isNull)
         pointer.mode = .fading
-        pointer.holdMillis = 0
+        XCTAssertThrowsError(try pointer.setHoldMillis(-1))
+        XCTAssertThrowsError(try pointer.setHoldMillis(10001))
+        XCTAssertThrowsError(try pointer.setColorArgb(0x00123456))
+        XCTAssertEqual(pointer.holdMillis, 1200)
+        XCTAssertEqual(pointer.colorArgb, 0xffff304b)
+        try pointer.setHoldMillis(0)
         pointer.begin(CGPoint(x: 40, y: 160))
         pointer.append(CGPoint(x: 250, y: 160))
         pointer.end()
@@ -176,6 +189,36 @@ final class InkTests: XCTestCase {
         XCTAssertGreaterThan(result.minX, 360)
         XCTAssertLessThan(result.maxX, 394)
         XCTAssertEqual(result, try bounds(XCTUnwrap(snapshot.render(width: 1920, height: 1080).cgImage)))
+    }
+
+    @MainActor func testDenseReplayPausesOnResignAndDropsObsoleteFrames() async throws {
+        var strokes: [PKStroke] = []
+        for i in 0..<192 {
+            let x = 100 + (i % 10) * 120
+            let y = 60 + i * 5
+            strokes.append(line(x: CGFloat(x), y: CGFloat(y)))
+        }
+        let data = InkSnapshot(page: page, revision: 7, drawing: PKDrawing(strokes: strokes))
+        let player = InkReplay(snapshot: data)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
+        window.addSubview(player)
+        player.frame = window.bounds
+        player.layoutIfNeeded()
+        try player.setSpeed(4)
+        player.isLooping = true
+        XCTAssertTrue(player.play())
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertFalse(player.isPlaying)
+        for step in (1...192).reversed() { try player.seek(toMillis: step * 320 - 160) }
+        try player.seek(toMillis: player.durationMillis)
+        XCTAssertEqual(player.completedStrokes, 192)
+        let layer = try XCTUnwrap(player.subviews.first as? UIImageView)
+        for _ in 0..<200 where layer.image == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        let visible = try bounds(XCTUnwrap(layer.image?.cgImage))
+        XCTAssertGreaterThan(visible.height / layer.image!.scale, 945)
+        try player.seek(toMillis: 0)
+        XCTAssertNil(layer.image)
+        player.removeFromSuperview()
     }
 
     @MainActor func testReplaySeeksToLatestFrameAfterLongStroke() async throws {

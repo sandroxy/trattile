@@ -112,6 +112,16 @@ class InkCanvasTest {
             assertEquals(0, ink(120, 220))
             send(MotionEvent.ACTION_UP, 330f)
             assertEquals(0, ink(330, 220))
+            pointer.mode = InkPointer.Mode.SPOTLIGHT
+            send(MotionEvent.ACTION_DOWN, 120f)
+            assertEquals(0, ink(120, 220))
+            assertTrue(ink(310, 220) > 100)
+            send(MotionEvent.ACTION_MOVE, 310f)
+            assertEquals(0, ink(310, 220))
+            assertTrue(ink(120, 220) > 100)
+            assertEquals(0, ink(310, 30))
+            send(MotionEvent.ACTION_UP, 120f)
+            assertEquals(0, ink(310, 220))
             pointer.mode = InkPointer.Mode.FADING
             pointer.holdMillis = 0
             send(MotionEvent.ACTION_DOWN, 100f)
@@ -176,6 +186,37 @@ class InkCanvasTest {
             replay.resetRange()
             assertEquals(480L, replay.endMillis)
             assertEquals(2L, editor.committed.revision)
+        }
+    }
+
+    @Test fun replayReusesTheMaskAcrossLongAndDenseMarks() = editing {
+        ui {
+            val pen = InkTool.Pen(16f, kind = InkBrush.MONOLINE)
+            val samples = androidx.ink.strokes.MutableStrokeInputBatch()
+            for (i in 0..5000) samples.add(androidx.ink.brush.InputToolType.TOUCH, 100f + i / 4f, 100f, i.toLong())
+            val first = InkMark(androidx.ink.strokes.Stroke(pen.brush(), samples), pen.kind)
+            val marks = List(128) { i -> first.moved((i % 2) * 100f, i * 7f) }
+            val snapshot = InkSnapshot(page, 1, marks)
+            val replay = InkReplay(root.context, snapshot)
+            replay.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
+            replay.layout(0, 0, 960, 540)
+            val frame = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+            fun draw(position: Long) {
+                frame.eraseColor(0)
+                replay.seekTo(position)
+                replay.draw(Canvas(frame))
+            }
+            draw(replay.durationMillis - 2500)
+            assertNotEquals(0, frame.getPixel(300, 495))
+            assertEquals(0, frame.getPixel(680, 497))
+            draw(4000)
+            assertNotEquals(0, frame.getPixel(500, 50))
+            assertEquals(0, frame.getPixel(300, 495))
+            draw(400)
+            assertEquals(0, frame.getPixel(500, 50))
+            draw(replay.durationMillis)
+            assertTrue(frame.sameAs(snapshot.render(960, 540)))
         }
     }
 

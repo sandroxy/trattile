@@ -57,7 +57,7 @@ class InkReplay(context: Context, val snapshot: InkSnapshot) : FrameLayout(conte
             canvas.restoreToCount(save)
         }
     }
-    private var reveal: StrokeReveal? = null
+    private val reveal = StrokeReveal()
     private val current = object : View(context) {
         override fun onDraw(canvas: Canvas) {
             val index = completedStrokes
@@ -65,11 +65,10 @@ class InkReplay(context: Context, val snapshot: InkSnapshot) : FrameLayout(conte
             val elapsed = positionMillis - timeline.start(index)
             // Never trace a previously erased region, even via the motion of a preview tip.
             if (elapsed <= 0 || mark.cuts.isNotEmpty()) return
-            val mask = reveal ?: StrokeReveal(mark).also { reveal = it }
             val save = canvas.save()
             canvas.concat(transform)
             canvas.clipRect(snapshot.pageRect())
-            mask.draw(canvas, ink, elapsed.toDouble() / (timeline.end(index) - timeline.start(index)))
+            reveal.draw(canvas, ink, mark, elapsed.toDouble() / (timeline.end(index) - timeline.start(index)))
             canvas.restoreToCount(save)
         }
     }
@@ -115,7 +114,6 @@ class InkReplay(context: Context, val snapshot: InkSnapshot) : FrameLayout(conte
         val count = timeline.completed(position)
         if (count != completedStrokes) {
             completedStrokes = count
-            reveal = null
             prefix.invalidate()
         }
         current.invalidate()
@@ -197,7 +195,7 @@ class InkReplay(context: Context, val snapshot: InkSnapshot) : FrameLayout(conte
 }
 
 /** Use input only to reveal final geometry. Never rebuild a partial brush or draw its centerline. */
-private class StrokeReveal(private val mark: InkMark) {
+private class StrokeReveal {
     private val trail = Path()
     private val line = Path()
     private val clip = Path()
@@ -207,14 +205,22 @@ private class StrokeReveal(private val mark: InkMark) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        strokeWidth = mark.brush.size * (if (mark.kind == InkBrush.SHADING) 5f else 2f)
     }
-    private val last = mark.inputs.size - 1
-    private val duration = mark.inputs.populate(last, point).let { point.elapsedTimeMillis }
-    private val stride = maxOf(1, last / 4096)
+    private var source: InkMark? = null
+    private var duration = 0L
     private var index = -1
 
-    fun draw(canvas: Canvas, ink: Paint, fraction: Double) {
+    fun draw(canvas: Canvas, ink: Paint, mark: InkMark, fraction: Double) {
+        val last = mark.inputs.size - 1
+        if (last < 0) return
+        val stride = maxOf(1, (last + 4095) / 4096)
+        if (source !== mark) {
+            source = mark
+            index = -1
+            paint.strokeWidth = mark.brush.size * (if (mark.kind == InkBrush.SHADING) 5f else 2f)
+            mark.inputs.populate(last, point)
+            duration = point.elapsedTimeMillis
+        }
         if (duration == 0L || last == 0) return mark.draw(canvas, ink)
         val time = fraction * duration
         if (index < 0 || point.elapsedTimeMillis > time) {

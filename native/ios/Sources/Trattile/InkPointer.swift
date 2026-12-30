@@ -2,17 +2,25 @@ import UIKit
 
 /// Transient overlay. Mount over an aspect-fit page. No connection to an editor or a snapshot.
 @MainActor public final class InkPointer: UIView {
-    public enum Mode { case laser, fading }
+    public enum Mode { case laser, spotlight, fading }
     public let page: InkPage
     public var mode: Mode = .laser { didSet { if oldValue != mode { clear() } } }
     public var stylusOnly = false { didSet { if oldValue != stylusOnly { clear() } } }
     /// Opaque sRGB color.
-    public var colorArgb: UInt32 = 0xffff304b {
-        willSet { precondition(newValue >> 24 == 255) }
-        didSet { setNeedsDisplay() }
-    }
+    public private(set) var colorArgb: UInt32 = 0xffff304b
     /// Hold time after lifting fading ink, before its 600 ms dissolve.
-    public var holdMillis = 1200 { willSet { precondition((0...10000).contains(newValue)) } }
+    public private(set) var holdMillis = 1200
+
+    public func setColorArgb(_ value: UInt32) throws {
+        guard value >> 24 == 255 else { throw InkFailure.invalidConfiguration }
+        colorArgb = value
+        setNeedsDisplay()
+    }
+
+    public func setHoldMillis(_ value: Int) throws {
+        guard (0...10000).contains(value) else { throw InkFailure.invalidConfiguration }
+        holdMillis = value
+    }
 
     private final class Trace {
         let start: CGPoint
@@ -48,6 +56,12 @@ import UIKit
         addGestureRecognizer(hover)
         NotificationCenter.default.addObserver(self, selector: #selector(clear),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneLeaving),
+                                               name: UIScene.willDeactivateNotification, object: nil)
+    }
+
+    @objc private func sceneLeaving(_ event: Notification) {
+        if let scene = event.object as? UIWindowScene, scene === window?.windowScene { clear() }
     }
 
     @available(*, unavailable)
@@ -89,7 +103,7 @@ import UIKit
     }
 
     @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
-        guard mode == .laser, active == nil else { return }
+        guard mode != .fading, active == nil else { return }
         spot = gesture.state == .began || gesture.state == .changed ? gesture.location(in: self) : nil
         setNeedsDisplay()
     }
@@ -185,7 +199,19 @@ import UIKit
             wake = timer
         }
         if let trace { stroke(trace, alpha: 1) }
-        if mode == .laser, let spot {
+        if mode == .spotlight, let spot, area.contains(spot) {
+            let radius = min(area.width, area.height) * 0.245
+            let focus = UIBezierPath(ovalIn: CGRect(x: spot.x - radius, y: spot.y - radius,
+                                                   width: radius * 2, height: radius * 2))
+            let shade = UIBezierPath(rect: area)
+            shade.append(focus)
+            shade.usesEvenOddFillRule = true
+            UIColor(red: 0.067, green: 0.102, blue: 0.188, alpha: 0.6).setFill()
+            shade.fill()
+            UIColor.white.withAlphaComponent(0.82).setStroke()
+            focus.lineWidth = 1.5
+            focus.stroke()
+        } else if mode == .laser, let spot {
             circle(spot, 19, color.withAlphaComponent(0.16))
             circle(spot, 11, color.withAlphaComponent(0.36))
             circle(spot, 7, color)

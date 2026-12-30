@@ -99,9 +99,9 @@ iOS 签名面板的工具盘提供画笔、整笔橡皮、局部橡皮、撤销�
 
 ## 临时演讲指示
 
-把透明的 `InkPointer(context, page)` 或 `InkPointer(page: page)` 放在内容上方，与画布共用居中等比适配的页面区域。激光点默认为红色，抬手即消失，支持设备还可用笔悬停。把 `mode` 设为 Android 的 `InkPointer.Mode.FADING` 或 iOS 的 `.fading` 可临时圈画。抬手后默认停留 1200 毫秒，再用 600 毫秒淡出。
+把透明的 `InkPointer(context, page)` 或 `InkPointer(page: page)` 放在内容上方，与画布共用居中等比适配的页面区域。激光点默认为红色，抬手即消失，支持设备还可用笔悬停。按住聚光灯（`SPOTLIGHT` 或 `.spotlight`）时，圆形区域外的内容会变暗，抬手恢复。把 `mode` 设为 Android 的 `InkPointer.Mode.FADING` 或 iOS 的 `.fading` 可临时圈画。抬手后默认停留 1200 毫秒，再用 600 毫秒淡出。
 
-在主线程操作。可设置 `stylusOnly`、不透明的 `colorArgb` 和 `holdMillis`（0 至 10000）。模式切换、改尺寸或卸载会清除指示。宿主隐藏页面、换页或切换输入归属时调用 `clear()`，让编辑器和演讲层分别接管触摸。最多保留 12 段消退轨迹，长线每 8192 个点分段。临时指示独立于笔迹，不参加撤销、保存、导出和回放。
+在主线程操作。可设置 `stylusOnly`、不透明的 `colorArgb` 和 `holdMillis`（0 至 10000）。Android 对后两项直接赋值，iOS 使用 `try setColorArgb(_:)` 和 `try setHoldMillis(_:)`。无效值会抛错并保留原设置。模式切换、改尺寸或卸载会清除指示。宿主隐藏页面、换页或切换输入归属时调用 `clear()`，让编辑器和演讲层分别接管触摸。最多保留 12 段消退轨迹，长线每 8192 个点分段。临时指示独立于笔迹，不参加撤销、保存、导出和回放。
 
 ## 回放已确认的墨迹
 

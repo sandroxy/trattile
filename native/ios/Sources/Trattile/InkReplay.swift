@@ -46,6 +46,12 @@ import PencilKit
         addSubview(current)
         NotificationCenter.default.addObserver(self, selector: #selector(pause),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneLeaving),
+                                               name: UIScene.willDeactivateNotification, object: nil)
+    }
+
+    @objc private func sceneLeaving(_ event: Notification) {
+        if let scene = event.object as? UIWindowScene, scene === window?.windowScene { pause() }
     }
 
     @available(*, unavailable)

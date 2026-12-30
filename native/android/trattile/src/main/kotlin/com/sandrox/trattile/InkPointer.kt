@@ -17,7 +17,7 @@ import androidx.annotation.MainThread
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
 @MainThread
 class InkPointer(context: Context, val page: InkPage) : View(context) {
-    enum class Mode { LASER, FADING }
+    enum class Mode { LASER, SPOTLIGHT, FADING }
 
     var mode = Mode.LASER
         set(value) {
@@ -56,6 +56,7 @@ class InkPointer(context: Context, val page: InkPage) : View(context) {
     private val fading = ArrayDeque<Trace>()
     private val wake = Runnable { invalidate() }
     private val area = RectF()
+    private val shade = Path()
     private var trace: Trace? = null
     private var pointer = -1
     private var pen = false
@@ -90,6 +91,11 @@ class InkPointer(context: Context, val page: InkPage) : View(context) {
         super.onDetachedFromWindow()
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) clear()
+    }
+
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (!hasWindowFocus) clear()
@@ -106,7 +112,7 @@ class InkPointer(context: Context, val page: InkPage) : View(context) {
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
-        if (mode != Mode.LASER || !isEnabled || pointer >= 0 || event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
+        if (mode == Mode.FADING || !isEnabled || pointer >= 0 || event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) {
             return super.onHoverEvent(event)
         }
         hovering = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && area.contains(event.x, event.y)
@@ -207,7 +213,20 @@ class InkPointer(context: Context, val page: InkPage) : View(context) {
         if (delay <= 0) postInvalidateOnAnimation()
         else if (fading.isNotEmpty()) postOnAnimationDelayed(wake, delay)
         trace?.let { drawTrace(canvas, it, 1f) }
-        if (mode == Mode.LASER && (pointer >= 0 || hovering)) {
+        if (mode == Mode.SPOTLIGHT && (pointer >= 0 || hovering) && area.contains(laserX, laserY)) {
+            val radius = minOf(area.width(), area.height()) * 0.245f
+            shade.rewind()
+            shade.fillType = Path.FillType.EVEN_ODD
+            shade.addRect(area, Path.Direction.CW)
+            shade.addCircle(laserX, laserY, radius, Path.Direction.CW)
+            paint.style = Paint.Style.FILL
+            paint.color = 0x99111a30.toInt()
+            canvas.drawPath(shade, paint)
+            paint.color = 0xd0ffffff.toInt()
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.5f * unit
+            canvas.drawCircle(laserX, laserY, radius, paint)
+        } else if (mode == Mode.LASER && (pointer >= 0 || hovering)) {
             paint.style = Paint.Style.FILL
             paint.color = colorArgb
             paint.alpha = 42

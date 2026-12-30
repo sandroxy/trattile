@@ -99,9 +99,9 @@ Where reported by the device, hover previews the tool diameter and the primary s
 
 ## Temporary presentation pointers
 
-Place a transparent `InkPointer(context, page)` or `InkPointer(page: page)` over the same centered, aspect-fit content as the editor. The default red laser disappears on lift and responds to stylus hover on supported devices. Set `mode` to Android's `InkPointer.Mode.FADING` or iOS's `.fading` to draw temporary marks. They stay for 1200 ms after lift and dissolve over 600 ms.
+Place a transparent `InkPointer(context, page)` or `InkPointer(page: page)` over the same centered, aspect-fit content as the editor. The default red laser disappears on lift and responds to stylus hover on supported devices. Hold the spotlight (`SPOTLIGHT` or `.spotlight`) to dim content outside a circular window until lift. Set `mode` to Android's `InkPointer.Mode.FADING` or iOS's `.fading` to draw temporary marks. They stay for 1200 ms after lift and dissolve over 600 ms.
 
-Use the main thread. Configure `stylusOnly`, opaque `colorArgb` and `holdMillis` (0 through 10000). Changing modes, resizing or detaching clears the pointer. Call `clear()` when hiding or replacing the page or transferring input between the editor and the overlay. At most 12 released segments are retained. Long traces split every 8192 points. Pointer activity never enters history, drafts, exported images or replay.
+Use the main thread. Configure `stylusOnly`, opaque `colorArgb` and `holdMillis` (0 through 10000). Assign these properties directly on Android. On iOS use `try setColorArgb(_:)` and `try setHoldMillis(_:)` for color and hold time. Invalid values throw and leave the previous settings intact. Changing modes, resizing or detaching clears the pointer. Call `clear()` when hiding or replacing the page or transferring input between the editor and the overlay. At most 12 released segments are retained. Long traces split every 8192 points. Pointer activity never enters history, drafts, exported images or replay.
 
 ## Replay confirmed ink
 
