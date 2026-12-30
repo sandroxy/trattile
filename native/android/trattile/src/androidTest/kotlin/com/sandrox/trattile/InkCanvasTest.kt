@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.view.PixelCopy
 import android.widget.FrameLayout
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
@@ -131,6 +132,91 @@ class InkCanvasTest {
             assertFalse(editor.state.canUndo)
         }
         assertEquals(0, complete(editor::finish).strokeCount)
+    }
+
+    @Test fun replayStepsRangesLoopsAndDetachment() = editing {
+        ui {
+            val empty = InkReplay(root.context, editor.committed)
+            assertFalse(empty.play())
+            line(100f, 180f)
+            line(110f, 240f)
+            val replay = InkReplay(root.context, editor.committed)
+            assertFalse(replay.play())
+            root.addView(replay, 960, 540)
+            assertEquals(480L, replay.durationMillis)
+            replay.stepForward()
+            assertEquals(1, replay.completedStrokes)
+            assertEquals(160L, replay.positionMillis)
+            replay.stepForward()
+            assertEquals(2, replay.completedStrokes)
+            replay.stepBackward()
+            assertEquals(160L, replay.positionMillis)
+            replay.setRange(75, 370)
+            assertThrows(IllegalArgumentException::class.java) { replay.speed = Double.NaN }
+            assertThrows(IllegalArgumentException::class.java) { replay.seekTo(371) }
+            assertThrows(IllegalArgumentException::class.java) { replay.setRange(99, 99) }
+            replay.speed = 0.5
+            replay.stepForward()
+            assertEquals(160L, replay.positionMillis)
+            replay.stepBackward()
+            assertEquals(75L, replay.positionMillis)
+            assertTrue(replay.play())
+            replay.advance(400)
+            assertFalse(replay.isPlaying)
+            assertEquals(370L, replay.positionMillis)
+            replay.isLooping = true
+            assertTrue(replay.play())
+            assertEquals(75L, replay.positionMillis)
+            replay.advance(384)
+            assertEquals(89L, replay.positionMillis)
+            root.removeView(replay)
+            assertFalse(replay.isPlaying)
+            replay.advance(111)
+            assertEquals(89L, replay.positionMillis)
+            replay.resetRange()
+            assertEquals(480L, replay.endMillis)
+            assertEquals(2L, editor.committed.revision)
+        }
+    }
+
+    @Test fun replayRendersProgressivelyAndSeeksWithoutExposingCuts() = editing {
+        ui {
+            editor.tool = InkTool.Pen(28f, kind = InkBrush.MONOLINE)
+            line(100f, 180f, 660f, 180f)
+            editor.tool = InkTool.Eraser(100f, EraserMode.PARTIAL)
+            line(240f, 110f, 240f, 255f)
+            editor.tool = InkTool.Pen(28f, kind = InkBrush.MONOLINE)
+            line(100f, 340f, 660f, 340f)
+            val original = editor.committed
+            val snapshot = InkSnapshot.restore(page, original.draft())
+            val replay = InkReplay(root.context, snapshot)
+            replay.measure(View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(540, View.MeasureSpec.EXACTLY))
+            replay.layout(0, 0, 960, 540)
+            val frame = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+            fun show(millis: Long) {
+                replay.seekTo(millis)
+                frame.eraseColor(0)
+                replay.draw(Canvas(frame))
+                assertEquals(0, frame.getPixel(240, 180))
+            }
+            show(90)
+            assertEquals(0, frame.getPixel(420, 180))
+            show(160)
+            assertNotEquals(0, frame.getPixel(420, 180))
+            show(400)
+            assertNotEquals(0, frame.getPixel(250, 340))
+            assertEquals(0, frame.getPixel(560, 340))
+            show(470)
+            assertNotEquals(0, frame.getPixel(560, 340))
+            show(350)
+            assertEquals(0, frame.getPixel(560, 340))
+            show(480)
+            assertTrue(frame.sameAs(original.render(960, 540)))
+            show(0)
+            assertEquals(0, frame.getPixel(420, 180))
+            assertSame(original, editor.committed)
+        }
     }
 
     @Test fun immediateFinishIndependentHistoryAndRestore() = editing {

@@ -13,7 +13,7 @@ public enum InkFailure: String, LocalizedError {
 }
 
 /// Identity and size in logical units. Change the revision when replacing the background.
-public struct InkPage: Equatable, Codable {
+public struct InkPage: Equatable, Codable, Sendable {
     public let id: String
     public let contentRevision: String
     public let width: Int

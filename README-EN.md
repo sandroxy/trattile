@@ -103,6 +103,36 @@ Place a transparent `InkPointer(context, page)` or `InkPointer(page: page)` over
 
 Use the main thread. Configure `stylusOnly`, opaque `colorArgb` and `holdMillis` (0 through 10000). Changing modes, resizing or detaching clears the pointer. Call `clear()` when hiding or replacing the page or transferring input between the editor and the overlay. At most 12 released segments are retained. Long traces split every 8192 points. Pointer activity never enters history, drafts, exported images or replay.
 
+## Replay confirmed ink
+
+Create a read-only view from the snapshot returned by a successful `finish`. Align the view with the same aspect-fit content. Hide the editor to avoid double ink. An optional presentation pointer can sit above the player. Playback starts at zero. Use the main thread throughout.
+
+```kotlin
+val replay = InkReplay(context, snapshot)
+container.addView(replay, -1, -1)
+replay.onChange = { updateProgress(replay.positionMillis, replay.completedStrokes) }
+replay.speed = 1.5
+replay.play()
+```
+
+```swift
+let replay = InkReplay(snapshot: snapshot)
+replay.frame = container.bounds
+replay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+container.addSubview(replay)
+replay.onChange = { [weak replay] in
+    guard let replay else { return }
+    updateProgress(replay.positionMillis, replay.completedStrokes)
+}
+try replay.setSpeed(1.5)
+replay.play()
+```
+
+- Implement `updateProgress` in the host. Times are in milliseconds. `durationMillis` is the full page duration. Call `play()` after window attachment. Empty or detached players return false. Playing again at the end restarts at the range start. Use `pause()` when hiding or switching pages. Detachment also pauses playback.
+- Set speed from 0.25 through 4. Use `stepBackward()` and `stepForward()` for stroke endpoints. Use `seekTo(ms)` or `try seek(toMillis: ms)` inside the current range, including both ends. Seeking, stepping and range changes pause playback.
+- Select an interval with `setRange(a, b)` or `try setRange(fromMillis: a, toMillis: b)` where 0 ≤ a < b ≤ duration. This rewinds to its start with earlier ink visible. Read `startMillis` and `endMillis`, toggle `isLooping` or use `resetRange()` to restore the full page at the current position. Invalid arguments raise `IllegalArgumentException` on Android or throw `InkFailure.invalidConfiguration` on iOS.
+- At 1×, retained sample times drive each stroke, with a minimum duration of 160 ms per stroke and a fixed 160 ms between strokes. Guided shapes use synthetic times. Replay shows final stroke order and positions. Real pauses, deleted ink, edits and undo history are excluded. Partially erased strokes appear in one step in their final visible shape. Keep editable drafts private.
+
 ## Editing and delivery
 
 - Bind one page to each editor. Dimensions and brush widths use logical page units. The canvas centers and fits the content. Transform the background and canvas together when zooming, moving or rotating. Change the content revision when replacing the background.

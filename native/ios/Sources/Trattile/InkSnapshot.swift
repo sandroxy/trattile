@@ -4,7 +4,7 @@ import PencilKit
 public enum InkCrop { case page, ink }
 
 /// Immutable content, independent of the original view. Revision numbers are session-local.
-public struct InkSnapshot {
+public struct InkSnapshot: Sendable {
     public let page: InkPage
     public let revision: Int
     let drawing: PKDrawing

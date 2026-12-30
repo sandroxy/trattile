@@ -103,6 +103,36 @@ iOS 签名面板的工具盘提供画笔、整笔橡皮、局部橡皮、撤销�
 
 在主线程操作。可设置 `stylusOnly`、不透明的 `colorArgb` 和 `holdMillis`（0 至 10000）。模式切换、改尺寸或卸载会清除指示。宿主隐藏页面、换页或切换输入归属时调用 `clear()`，让编辑器和演讲层分别接管触摸。最多保留 12 段消退轨迹，长线每 8192 个点分段。临时指示独立于笔迹，不参加撤销、保存、导出和回放。
 
+## 回放已确认的墨迹
+
+从 `finish` 成功返回的快照创建只读视图。将它放到与原稿等比对齐的背景上，回放时隐藏原编辑层，避免两份笔迹重叠。可在回放上方叠加演讲指示。视图从零开始，以下调用都在主线程执行。
+
+```kotlin
+val replay = InkReplay(context, snapshot)
+container.addView(replay, -1, -1)
+replay.onChange = { updateProgress(replay.positionMillis, replay.completedStrokes) }
+replay.speed = 1.5
+replay.play()
+```
+
+```swift
+let replay = InkReplay(snapshot: snapshot)
+replay.frame = container.bounds
+replay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+container.addSubview(replay)
+replay.onChange = { [weak replay] in
+    guard let replay else { return }
+    updateProgress(replay.positionMillis, replay.completedStrokes)
+}
+try replay.setSpeed(1.5)
+replay.play()
+```
+
+- 宿主实现 `updateProgress`。时间单位为毫秒，`durationMillis` 是整页时长。视图挂到窗口后调用 `play()`，空页或未挂载返回 false。到达终点后再次播放会从区间起点开始。暂停用 `pause()`，离开窗口会暂停。宿主隐藏或切换页面时也应主动暂停。
+- 支持 0.25 至 4 倍速。`stepBackward()` 和 `stepForward()` 按笔画终点跳转。`seekTo(ms)` 或 `try seek(toMillis: ms)` 可定位至当前区间内任意毫秒，含两端。定位、逐笔和改变区间均暂停播放。
+- `setRange(a, b)` 或 `try setRange(fromMillis: a, toMillis: b)` 选择区间并回到起点，要求 0 ≤ a < b ≤ 整页时长。起点以前的批注保留为背景。`startMillis` 和 `endMillis` 标明当前区间，`isLooping` 控制循环，`resetRange()` 恢复整页并保留当前位置。Android 无效参数抛出 `IllegalArgumentException`，iOS 抛出 `InkFailure.invalidConfiguration`。
+- 1 倍速依据每笔保留的采样时间展开，每笔至少 160 毫秒，笔间固定留 160 毫秒。规整图形使用合成时间。回放展示最终笔序和位置，不还原现实停顿、删改过程或撤销记录。局部擦过的笔画以最终可见形状整笔出现。播放过程中不展示被擦掉的轨迹。草稿仍须按私有数据管理。
+
 ## 编辑与交付
 
 - 每个编辑器绑定一页。尺寸和笔宽使用页面逻辑单位。画布居中等比适配，宿主对底图和画布一起做缩放、平移或旋转。换内容时更换内容修订标识。

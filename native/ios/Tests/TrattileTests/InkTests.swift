@@ -115,6 +115,101 @@ final class InkTests: XCTestCase {
         XCTAssertTrue(try ink().isNull)
     }
 
+    @MainActor func testReplayTransportClampsStepsAndDoesNotAdvanceAfterDetach() throws {
+        let empty = InkReplay(snapshot: InkSnapshot(page: page))
+        XCTAssertFalse(empty.play())
+        XCTAssertThrowsError(try empty.setRange(fromMillis: 0, toMillis: 0))
+        let data = InkSnapshot(page: page, revision: 8, drawing: PKDrawing(strokes: [line(), line(y: 400)]))
+        let replay = InkReplay(snapshot: data)
+        XCTAssertFalse(replay.play())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
+        window.addSubview(replay)
+        replay.frame = window.bounds
+        XCTAssertEqual(replay.durationMillis, 480)
+        replay.stepForward()
+        XCTAssertEqual(replay.completedStrokes, 1)
+        XCTAssertEqual(replay.positionMillis, 160)
+        replay.stepForward()
+        XCTAssertEqual(replay.completedStrokes, 2)
+        replay.stepBackward()
+        XCTAssertEqual(replay.positionMillis, 160)
+        try replay.setRange(fromMillis: 75, toMillis: 370)
+        XCTAssertThrowsError(try replay.setSpeed(.nan))
+        XCTAssertThrowsError(try replay.seek(toMillis: 371))
+        XCTAssertThrowsError(try replay.setRange(fromMillis: 99, toMillis: 99))
+        try replay.setSpeed(0.5)
+        replay.stepForward()
+        XCTAssertEqual(replay.positionMillis, 160)
+        replay.stepBackward()
+        XCTAssertEqual(replay.positionMillis, 75)
+        XCTAssertTrue(replay.play())
+        replay.advance(400)
+        XCTAssertFalse(replay.isPlaying)
+        XCTAssertEqual(replay.positionMillis, 370)
+        replay.isLooping = true
+        XCTAssertTrue(replay.play())
+        XCTAssertEqual(replay.positionMillis, 75)
+        replay.advance(384)
+        XCTAssertEqual(replay.positionMillis, 89)
+        replay.removeFromSuperview()
+        XCTAssertFalse(replay.isPlaying)
+        replay.advance(111)
+        XCTAssertEqual(replay.positionMillis, 89)
+        replay.resetRange()
+        XCTAssertEqual(replay.endMillis, 480)
+        XCTAssertEqual(data.revision, 8)
+    }
+
+    @MainActor func testReplayConcealsMaskedInkAndKeepsTransform() throws {
+        let original = line(x: 250, y: 200)
+        let masked = PKStroke(ink: original.ink, path: original.path,
+                              mask: UIBezierPath(rect: CGRect(x: 210, y: 100, width: 53, height: 200)))
+        let moved = PKDrawing(strokes: [masked]).transformed(using: CGAffineTransform(translationX: 125, y: 90))
+        let data = InkSnapshot(page: page, revision: 1, drawing: moved)
+        let snapshot = try InkSnapshot.restore(page: page, data: data.draft())
+        let start = ReplayFrame(snapshot: snapshot, key: .init(count: 0, scale: 1))
+        XCTAssertNil(start.prefix)
+        XCTAssertNil(start.active)
+        XCTAssertNil(start.reveal)
+        let end = ReplayFrame(snapshot: snapshot, key: .init(count: 1, scale: 1))
+        let result = try bounds(XCTUnwrap(end.prefix?.cgImage))
+        XCTAssertGreaterThan(result.minX, 360)
+        XCTAssertLessThan(result.maxX, 394)
+        XCTAssertEqual(result, try bounds(XCTUnwrap(snapshot.render(width: 1920, height: 1080).cgImage)))
+    }
+
+    @MainActor func testReplaySeeksToLatestFrameAfterLongStroke() async throws {
+        let points = (0...20).map { i in
+            PKStrokePoint(location: CGPoint(x: 160 + i * 80, y: 180), timeOffset: Double(i) / 10,
+                          size: CGSize(width: 16, height: 16), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let mark = PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date()))
+        let data = InkSnapshot(page: page, revision: 1, drawing: PKDrawing(strokes: [mark, line(y: 500)]))
+        let replay = InkReplay(snapshot: data)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 480, height: 270))
+        window.addSubview(replay)
+        replay.frame = window.bounds
+        replay.layoutIfNeeded()
+        let mask = try XCTUnwrap(StrokeReveal(mark).mask(at: 0.5))
+        XCTAssertTrue(mask.contains(CGPoint(x: 350, y: 180)))
+        XCTAssertFalse(mask.contains(CGPoint(x: 1550, y: 180)))
+        XCTAssertEqual(replay.durationMillis, 2320)
+        for _ in 0..<50 {
+            try replay.seek(toMillis: 2320)
+            try replay.seek(toMillis: 0)
+        }
+        try replay.seek(toMillis: 2000)
+        let layer = try XCTUnwrap(replay.subviews.first as? UIImageView)
+        for _ in 0..<100 where layer.image == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        let visible = try bounds(XCTUnwrap(layer.image?.cgImage))
+        XCTAssertLessThan(visible.maxY / layer.image!.scale, 300)
+        try replay.seek(toMillis: 0)
+        XCTAssertNil(layer.image)
+        replay.removeFromSuperview()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(layer.image)
+    }
+
     func testValidationAndEmptyPage() throws {
         let empty = InkSnapshot(page: page)
         XCTAssertNil(empty.inkBounds)
