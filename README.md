@@ -81,6 +81,10 @@ iOS 签名面板的工具盘提供画笔、整笔橡皮、局部橡皮、撤销�
 
 用 `InkBrush.available` 获取当前系统支持的笔型。通过 `try InkTool(penWidth: 12, argb: 0xff183458, kind: .pencil)` 选择铅笔，`try InkTool(eraserDiameter: 40, mode: .partial)` 选择局部橡皮，`InkTool.lasso` 选择套索。PencilKit 控制实际可用笔宽，整笔橡皮由系统判定命中范围。低版本设备可能无法读取新版笔型。草稿保留遮罩下的轨迹，请勿用擦除给草稿脱敏。
 
+批注编辑器挂到窗口后，设置 `editor.showsSystemTools = true` 打开系统工具盘。通过 `toolsFrame(in:)` 和 `onToolsFrameChange` 避让固定工具条。切到只读预览时应关闭工具盘。iOS 18 起面板还提供直线、矩形和椭圆。手势、悬停、侧旋和触感取决于系统设置、设备与笔型。系统工具盘接管时精简工具盘让出 Pencil 手势。
+
+签名面板默认精简，需要全套工具时由宿主显式设置 `pad.allowsExtendedTools = true`。长按撤销或重做后左右滑动可预览历史，松手确认。自定义按钮可通过 `editor.enableHistorySlider(on: button)` 接入。自定义形状可用 `try InkTool(penWidth: 12, guide: .rectangle)` 绘制。
+
 ## Android 笔刷与橡皮
 
 通过 `InkTool.Pen(width = 12f, argb = 0xff183458.toInt(), kind = InkBrush.NIB)` 切换笔刷。内置压感笔、等宽笔、荧光笔、虚线、宽尖笔和侧锋笔。颜色的高字节控制不透明度。侧锋笔根据设备提供的方向、倾角和压力改变形态。使用 `InkTool.Eraser(60f, EraserMode.PARTIAL)` 擦掉局部，默认 `STROKE` 擦掉整笔。草稿会保留被遮住的轨迹，擦除不能用来给可编辑文件脱敏。

@@ -1,8 +1,19 @@
 import PencilKit
 
+/// Forward responder-chain undo and redo to the same bounded history as the host buttons.
+private final class HistoryBridge: UndoManager {
+    var backward: (() -> Void)?
+    var forward: (() -> Void)?
+    var allowed = (undo: false, redo: false)
+    override var canUndo: Bool { allowed.undo }
+    override var canRedo: Bool { allowed.redo }
+    override func undo() { if canUndo { backward?() } }
+    override func redo() { if canRedo { forward?() } }
+}
+
 private final class WritingSurface: PKCanvasView {
-    // The editor owns history. Keep native editing separate from the responder chain.
-    override var undoManager: UndoManager? { nil }
+    let bridge = HistoryBridge()
+    override var undoManager: UndoManager? { bridge }
 }
 
 @MainActor private final class PenEvents: NSObject, PKCanvasViewDelegate {
@@ -30,9 +41,15 @@ private final class WritingSurface: PKCanvasView {
     public typealias Completion = (Result<InkSnapshot, InkFailure>) -> Void
 
     private var surface = WritingSurface()
+    private let shapes = GuideSurface(frame: .zero)
+    private(set) lazy var systemTools = SystemTools(editor: self)
+    private var nativeTool: (any PKTool)?
+    private var fromPicker = false
+    weak var shortcuts: PencilPalette?
     private var editingExisting = false
     private var applying = false
     private var history: InkHistory
+    private var previewSource: HistorySlider?
     private let events = PenEvents()
     private var observed: PKDrawing?
     private var released = 0
@@ -42,19 +59,55 @@ private final class WritingSurface: PKCanvasView {
     private var cancelling = false
     private var waiting: (edit: Edit, completion: Completion)?
     private var timeout: DispatchWorkItem?
-    private enum Edit { case finish, undo, redo, clear }
+    public enum Edit: String { case finish, undo, redo, clear }
 
-    public var tool: InkTool = try! InkTool() { didSet { inputNeedsUpdate = true; configureInput() } }
+    /// A single session-local event for troubleshooting. No coordinates, timings or drawing data.
+    public struct InputIssue {
+        public enum Cause: String { case confirmationTimeout, detachedBeforeConfirmation, unexpectedAppend }
+        public let cause: Cause
+        public let edit: Edit?
+        public let pendingCount: Int
+    }
+    public private(set) var lastInputIssue: InputIssue?
+
+    public var tool: InkTool = try! InkTool() {
+        didSet {
+            if !fromPicker { nativeTool = nil }
+            inputNeedsUpdate = true
+            configureInput()
+            if oldValue != tool { onToolChange?(tool) }
+        }
+    }
+    /// Enable the unrestricted system picker only for a visible editor that may own focus.
+    public var showsSystemTools = false {
+        didSet {
+            guard oldValue != showsSystemTools else { return }
+            shortcuts?.setSystemActive(showsSystemTools)
+            inputNeedsUpdate = true
+            configureInput()
+        }
+    }
+    public var onToolChange: ((InkTool) -> Void)?
+    public var onToolsFrameChange: (() -> Void)?
+    public func toolsFrame(in view: UIView) -> CGRect { systemTools.obscuredFrame(in: view) }
+
+    func chooseNativeTool(_ selected: InkTool, native: any PKTool) {
+        nativeTool = native
+        fromPicker = true
+        tool = selected
+        fromPicker = false
+    }
+
     public var stylusOnly = false { didSet { inputNeedsUpdate = true; configureInput() } }
     private var inputNeedsUpdate = true
     public var onStateChange: ((InkState) -> Void)?
-    var acceptsCommands: Bool { !interrupted && waiting == nil && !contact }
+    var acceptsCommands: Bool { previewSource == nil && !interrupted && waiting == nil && !contact && !shapes.isDrawing }
 
     /// Last confirmed version. Use finish for delivery.
     public var committed: InkSnapshot { history.snapshot }
     public var state: InkState {
         InkState(revision: committed.revision, strokeCount: committed.strokeCount,
-                 isDrawing: contact, isSettling: released > 0,
+                 isDrawing: contact || shapes.isDrawing, isSettling: released > 0,
                  canUndo: history.canUndo, canRedo: history.canRedo, interrupted: interrupted)
     }
 
@@ -66,23 +119,31 @@ private final class WritingSurface: PKCanvasView {
         isOpaque = false
         clipsToBounds = true
         events.editor = self
+        shapes.editor = self
+        addSubview(shapes)
         installSurface()
     }
 
     fileprivate func owns(_ view: PKCanvasView) -> Bool { view === surface }
 
     private func installSurface() {
+        surface.bridge.disableUndoRegistration()
+        surface.bridge.backward = { [weak self] in self?.undo { _ in } }
+        surface.bridge.forward = { [weak self] in self?.redo { _ in } }
         surface.isOpaque = false
         surface.backgroundColor = .clear
         surface.overrideUserInterfaceStyle = .light
-        surface.isScrollEnabled = false
+        surface.isScrollEnabled = true
+        surface.alwaysBounceVertical = false
+        surface.alwaysBounceHorizontal = false
+        surface.bouncesZoom = false
         surface.bounces = false
         surface.contentInsetAdjustmentBehavior = .never
         if #available(iOS 17.0, *) { surface.maximumSupportedContentVersion = InkBrush.version }
         surface.drawing = committed.drawing
         surface.delegate = events
         surface.drawingGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
-        addSubview(surface)
+        insertSubview(surface, belowSubview: shapes)
         inputNeedsUpdate = true
         configureInput()
         setNeedsLayout()
@@ -96,23 +157,44 @@ private final class WritingSurface: PKCanvasView {
         let page = committed.page.rect
         guard !bounds.isEmpty else { return }
         let scale = min(bounds.width / page.width, bounds.height / page.height)
-        surface.bounds = page
+        // Native zoom keeps lasso hit testing, handles and the ruler in view coordinates.
+        let size = CGSize(width: page.width * scale, height: page.height * scale)
+        surface.bounds.size = size
         surface.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        surface.transform = CGAffineTransform(scaleX: scale, y: scale)
-        surface.contentSize = page.size
+        if surface.zoomScale != scale {
+            surface.minimumZoomScale = min(scale, surface.minimumZoomScale)
+            surface.maximumZoomScale = max(scale, surface.maximumZoomScale)
+            surface.zoomScale = scale
+            surface.minimumZoomScale = scale
+            surface.maximumZoomScale = scale
+        }
+        surface.contentSize = size
+        surface.contentOffset = .zero
+        shapes.bounds = page
+        shapes.center = surface.center
+        shapes.transform = CGAffineTransform(scaleX: scale, y: scale)
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && showsSystemTools {
+            inputNeedsUpdate = true
+            configureInput()
+        }
     }
 
     public override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil && window != nil {
             cancelInput()
-            if released != 0 { fail() }
+            systemTools.detach()
+            if released != 0 { fail(.detachedBeforeConfirmation) }
         }
         super.willMove(toWindow: newWindow)
     }
 
     /// Ignore touches outside the page, leaving other controls and scroll views accessible.
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard super.point(inside: point, with: event), !interrupted, waiting == nil else { return false }
+        guard super.point(inside: point, with: event), !interrupted, waiting == nil, previewSource == nil else { return false }
         guard !inputNeedsUpdate else { return false }
         return surface.frame.contains(point)
     }
@@ -120,12 +202,25 @@ private final class WritingSurface: PKCanvasView {
     private func configureInput() {
         // Let PencilKit receive final pressure updates. Hit testing blocks new contacts
         // during a command without disabling the recognizer or reassigning its tool.
-        guard inputNeedsUpdate, !contact, released == 0 else { return }
+        guard inputNeedsUpdate, !contact, !shapes.isDrawing, released == 0 else { return }
         inputNeedsUpdate = false
         surface.isUserInteractionEnabled = !interrupted
         surface.drawingPolicy = stylusOnly ? .pencilOnly : .anyInput
         editingExisting = tool.brush == nil
-        surface.tool = tool.native
+        shapes.isHidden = tool.guide == nil
+        surface.tool = nativeTool ?? tool.native
+        systemTools.synchronize(surface)
+    }
+
+    func guideBegan() { notify() }
+
+    func guideEnded(_ stroke: PKStroke?) {
+        if let stroke, !interrupted {
+            history.replace(PKDrawing(strokes: committed.drawing.strokes + [stroke]))
+            display(committed.drawing)
+        }
+        configureInput()
+        notify()
     }
 
     private func display(_ drawing: PKDrawing) {
@@ -135,7 +230,7 @@ private final class WritingSurface: PKCanvasView {
     }
 
     func penBegan() {
-        guard !interrupted, !contact else { return }
+        guard !interrupted, !contact, shapes.isHidden else { return }
         lastEndMayCancel = false
         contact = true
         notify()
@@ -150,7 +245,7 @@ private final class WritingSurface: PKCanvasView {
             let edited = observed ?? surface.drawing
             observed = nil
             if cancelled || cancelling {
-                display(committed.drawing)
+                if edited != committed.drawing { display(committed.drawing) }
             } else if edited != committed.drawing {
                 history.replace(edited)
             }
@@ -171,7 +266,7 @@ private final class WritingSurface: PKCanvasView {
     }
 
     func drawingChanged(_ drawing: PKDrawing) {
-        guard !interrupted, !applying else { return }
+        guard !interrupted, !applying, previewSource == nil else { return }
         if editingExisting {
             if contact {
                 observed = drawing
@@ -190,7 +285,7 @@ private final class WritingSurface: PKCanvasView {
             return
         }
         guard extra <= released + (contact ? 1 : 0) else {
-            fail()
+            fail(.unexpectedAppend)
             return
         }
         observed = drawing
@@ -223,15 +318,46 @@ private final class WritingSurface: PKCanvasView {
             while released > 0 && count < strokes.count {
                 count += 1
                 released -= 1
-                history.replace(PKDrawing(strokes: Array(strokes.prefix(count))))
+                history.replace(count == strokes.count ? drawing : PKDrawing(strokes: Array(strokes.prefix(count))))
             }
             if count == strokes.count { observed = nil }
         }
         settle()
     }
 
+    /// Long-press an existing Undo or Redo control and slide horizontally through the editor history.
+    public func enableHistorySlider(on control: UIControl) {
+        for slider in control.gestureRecognizers?.compactMap({ $0 as? HistorySlider }) ?? [] {
+            slider.cancelPreview()
+            control.removeGestureRecognizer(slider)
+        }
+        control.addGestureRecognizer(HistorySlider(editor: self))
+    }
+
+    func beginPreview(_ source: HistorySlider) -> ClosedRange<Int>? {
+        guard acceptsCommands, released == 0, history.canUndo || history.canRedo else { return nil }
+        previewSource = source
+        return history.offsets
+    }
+
+    func preview(_ source: HistorySlider, offset: Int) {
+        guard previewSource === source else { return }
+        display(history.preview(offset))
+    }
+
+    func endPreview(_ source: HistorySlider, offset: Int) {
+        guard previewSource === source else { return }
+        history.seek(offset)
+        display(committed.drawing)
+        previewSource = nil
+        configureInput()
+        notify()
+    }
+
     /// Discard only the current contact. Already released strokes are still awaited.
     public func cancelInput() {
+        previewSource?.cancelPreview()
+        shapes.cancel()
         guard contact else { return }
         cancelling = true
         surface.drawingGestureRecognizer.isEnabled = false
@@ -251,8 +377,8 @@ private final class WritingSurface: PKCanvasView {
 
     private func request(_ edit: Edit, _ completion: @escaping Completion) {
         guard !interrupted else { return completion(.failure(.interrupted)) }
-        guard !contact else { return completion(.failure(.activeInput)) }
-        guard waiting == nil else { return completion(.failure(.busy)) }
+        guard !contact, !shapes.isDrawing else { return completion(.failure(.activeInput)) }
+        guard waiting == nil, previewSource == nil else { return completion(.failure(.busy)) }
         waiting = (edit, completion)
         if released > 0 {
             let deadline = DispatchWorkItem { [weak self] in self?.confirmationExpired() }
@@ -266,10 +392,13 @@ private final class WritingSurface: PKCanvasView {
 
     private func confirmationExpired() {
         guard let request = waiting, released > 0 else { return }
+        lastInputIssue = InputIssue(cause: .confirmationTimeout, edit: request.edit, pendingCount: released)
         timeout = nil
         // An end without a corresponding change can be a rejected touch. Retire
         // its input source so a late callback cannot append to a new drawing.
+        systemTools.detach()
         surface.delegate = nil
+        surface.bridge.allowed = (false, false)
         surface.drawingGestureRecognizer.removeTarget(self, action: #selector(gestureChanged))
         surface.removeFromSuperview()
         surface = WritingSurface()
@@ -310,7 +439,8 @@ private final class WritingSurface: PKCanvasView {
         request.completion(.success(snapshot))
     }
 
-    private func fail() {
+    private func fail(_ cause: InputIssue.Cause) {
+        lastInputIssue = InputIssue(cause: cause, edit: waiting?.edit, pendingCount: released)
         interrupted = true
         contact = false
         observed = nil
@@ -324,5 +454,14 @@ private final class WritingSurface: PKCanvasView {
         request?.completion(.failure(.interrupted))
     }
 
-    private func notify() { onStateChange?(state) }
+    private func notify() {
+        let bridge = surface.bridge
+        let previous = bridge.allowed
+        bridge.allowed = (acceptsCommands && released == 0 && history.canUndo,
+                          acceptsCommands && released == 0 && history.canRedo)
+        if previous != bridge.allowed {
+            NotificationCenter.default.post(name: .NSUndoManagerDidCloseUndoGroup, object: bridge)
+        }
+        onStateChange?(state)
+    }
 }

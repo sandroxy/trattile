@@ -20,13 +20,22 @@ import UIKit
         partialWidth = InkTool.eraser(for: canvas.tool, mode: .partial).width
         super.init()
         interaction.delegate = self
+        canvas.shortcuts?.detach()
+        canvas.shortcuts = self
         canvas.addInteraction(interaction)
+        setSystemActive(canvas.showsSystemTools)
+    }
+
+    func setSystemActive(_ active: Bool) {
+        if active { popup?.dismiss(animated: false) }
+        interaction.isEnabled = !active
     }
 
     /// Unregister before replacing the palette on a retained editor.
     public func detach() {
         popup?.dismiss(animated: false)
         canvas?.removeInteraction(interaction)
+        if canvas?.shortcuts === self { canvas?.shortcuts = nil }
         canvas = nil
     }
 
@@ -58,7 +67,7 @@ import UIKit
     }
 
     func handle(_ preference: UIPencilPreferredAction, at location: CGPoint?) {
-        guard let canvas = activeCanvas else { return }
+        guard let canvas = activeCanvas, !canvas.showsSystemTools else { return }
         if preference == .switchEraser || preference == .switchPrevious {
             popup?.dismiss(animated: false)
             handler(canvas.tool.isEraser ? .pen : lastEraser)

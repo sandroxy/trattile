@@ -81,6 +81,10 @@ On iOS, tap the current tool for a pen, stroke and partial erasers, undo and red
 
 Query `InkBrush.available` on the running system. Select a pencil with `try InkTool(penWidth: 12, argb: 0xff183458, kind: .pencil)`, a partial eraser with `try InkTool(eraserDiameter: 40, mode: .partial)` or the lasso with `InkTool.lasso`. PencilKit determines native width ranges and whole-stroke hit testing. Older systems may lack newer inks. Drafts preserve masked paths and cannot be redacted by erasing.
 
+Set `editor.showsSystemTools = true` for the system picker on an active annotation page. Observe `onToolsFrameChange` and use `toolsFrame(in:)` to avoid docked controls. Hide it during read-only previews. On iOS 18 and later it includes custom line, rectangle and ellipse tools. Gestures, hover, roll and haptics depend on the device, tool and user preferences. The compact palette suspends its Pencil gestures while the system picker is active.
+
+SignaturePad uses the compact set by default. Set `pad.allowsExtendedTools = true` to expose the unrestricted picker. Long-press Undo or Redo and slide horizontally to preview history. Release to confirm. Attach this gesture to a custom button using `editor.enableHistorySlider(on: button)`. Select a guide programmatically with `try InkTool(penWidth: 12, guide: .rectangle)`.
+
 ## Android brushes and erasers
 
 Set `InkTool.Pen(width = 12f, argb = 0xff183458.toInt(), kind = InkBrush.NIB)` to switch brushes. Choose a pressure pen, monoline, highlighter, dashed line, broad nib or shading brush. The high byte controls opacity. Shading responds to available tilt, orientation and pressure axes. Select `InkTool.Eraser(60f, EraserMode.PARTIAL)` to remove part of a mark. The default is `STROKE`. Editable drafts retain hidden paths. Never use erasing to redact a draft.

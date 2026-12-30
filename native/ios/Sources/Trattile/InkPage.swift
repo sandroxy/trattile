@@ -71,24 +71,28 @@ public enum InkBrush: CaseIterable {
 }
 
 public enum EraserMode { case stroke, partial }
+public enum InkGuide: String, CaseIterable { case line, rectangle, ellipse }
 
 /// Page units and sRGB. PencilKit constrains widths to the active native tool's range.
 public struct InkTool: Equatable {
     public let width: CGFloat
     public let argb: UInt32
     public let brush: InkBrush?
+    public let guide: InkGuide?
     public let eraserMode: EraserMode?
     public var isEraser: Bool { eraserMode != nil }
     public var isLasso: Bool { !isEraser && brush == nil }
     static let widths: ClosedRange<CGFloat> = 0.5...256
 
-    public init(penWidth: CGFloat = 6, argb: UInt32 = 0xff182338, kind: InkBrush = .pen) throws {
+    public init(penWidth: CGFloat = 6, argb: UInt32 = 0xff182338, kind: InkBrush = .pen,
+                guide: InkGuide? = nil) throws {
         guard Self.widths.contains(penWidth), argb >> 24 != 0, kind.ink != nil else {
             throw InkFailure.invalidConfiguration
         }
         width = penWidth
         self.argb = argb
         brush = kind
+        self.guide = guide
         eraserMode = nil
     }
 
@@ -97,6 +101,7 @@ public struct InkTool: Equatable {
         width = eraserDiameter
         argb = 0x40788099
         brush = nil
+        guide = nil
         eraserMode = mode
     }
 
@@ -104,6 +109,7 @@ public struct InkTool: Equatable {
         width = 1
         argb = 0
         brush = nil
+        guide = nil
         eraserMode = nil
     }
 
@@ -135,14 +141,14 @@ public struct InkTool: Equatable {
         return PKEraserTool(.bitmap)
     }
 
-    init?(native: any PKTool) {
+    init?(native: any PKTool, guide: InkGuide? = nil) {
         if let pen = native as? PKInkingTool {
             guard let kind = InkBrush.available.first(where: { $0.ink == pen.inkType }) else { return nil }
             let color = pen.color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
             let argb = [a, r, g, b].reduce(UInt32(0)) { ($0 << 8) | UInt32((min(1, max(0, $1)) * 255).rounded()) }
-            try? self.init(penWidth: min(256, max(0.5, pen.width)), argb: argb, kind: kind)
+            try? self.init(penWidth: min(256, max(0.5, pen.width)), argb: argb, kind: kind, guide: guide)
         } else if let eraser = native as? PKEraserTool {
             var size: CGFloat = 36
             if #available(iOS 16.4, *), eraser.width > 0 { size = eraser.width }
@@ -169,6 +175,19 @@ struct InkHistory {
     private var future: [PKDrawing] = []
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
+    var offsets: ClosedRange<Int> { (-past.count)...future.count }
+
+    func preview(_ offset: Int) -> PKDrawing {
+        guard offsets.contains(offset), offset != 0 else { return snapshot.drawing }
+        return offset < 0 ? past[past.count + offset] : future[future.count - offset]
+    }
+
+    mutating func seek(_ offset: Int) {
+        guard offsets.contains(offset) else { return }
+        for _ in 0..<abs(offset) {
+            if offset < 0 { undo() } else { redo() }
+        }
+    }
 
     init(_ initial: InkSnapshot) { snapshot = initial }
 

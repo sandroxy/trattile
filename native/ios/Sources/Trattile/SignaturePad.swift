@@ -7,6 +7,15 @@ import UIKit
     public var onFinish: InkCanvas.Completion?
     public var onCancel: (() -> Void)?
 
+    /// A host may explicitly expose the unrestricted system picker alongside the compact controls.
+    public var allowsExtendedTools = false {
+        didSet {
+            drawingTools.isHidden = !allowsExtendedTools
+            if !allowsExtendedTools { canvas.showsSystemTools = false }
+            setNeedsLayout()
+        }
+    }
+    private let drawingTools = UIButton(type: .system)
     private let paper = UIView()
     private let guide = CAShapeLayer()
     private let header = UIStackView()
@@ -46,8 +55,15 @@ import UIKit
         configure(done, text("Done", "完成"), "done", #selector(submit))
         configure(undo, text("Undo", "撤销"), "undo", #selector(undoEdit))
         configure(redo, text("Redo", "重做"), "redo", #selector(redoEdit))
+        canvas.enableHistorySlider(on: undo)
+        canvas.enableHistorySlider(on: redo)
         configure(clear, text("Clear", "清空"), "clear", #selector(clearInk))
         configure(tools, nil, "tools", #selector(showTools))
+        configure(drawingTools, nil, "drawingTools", #selector(togglePicker))
+        drawingTools.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
+        drawingTools.setImage(UIImage(systemName: "pencil.tip.crop.circle.fill"), for: .selected)
+        drawingTools.accessibilityLabel = text("Drawing tools", "绘图工具")
+        drawingTools.isHidden = true
         tools.accessibilityLabel = text("Choose tool", "选择工具")
         var style = UIButton.Configuration.plain()
         style.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
@@ -71,7 +87,7 @@ import UIKit
             addSubview(stack)
         }
         [cancel, title, done].forEach(header.addArrangedSubview)
-        [tools, undo, redo, clear].forEach(actions.addArrangedSubview)
+        [tools, drawingTools, undo, redo, clear].forEach(actions.addArrangedSubview)
         hint.font = .preferredFont(forTextStyle: .subheadline)
         hint.textColor = .secondaryLabel
         hint.textAlignment = .center
@@ -91,6 +107,11 @@ import UIKit
         canvas.accessibilityLabel = text("Signature area", "签名区域")
         canvas.tool = pen
         shortcuts = PencilPalette(canvas: canvas) { [weak self] in self?.select($0) }
+        canvas.onToolsFrameChange = { [weak self] in self?.setNeedsLayout() }
+        canvas.onToolChange = { [weak self] tool in
+            if tool.brush != nil, tool.guide == nil { self?.pen = tool }
+            self?.refresh()
+        }
         canvas.onStateChange = { [weak self] _ in self?.refresh() }
         refresh()
     }
@@ -100,14 +121,16 @@ import UIKit
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        let compact = bounds.height < 420
+        let hidden = canvas.toolsFrame(in: self).intersection(bounds)
+        let available = hidden.isNull ? bounds.height : max(120, hidden.minY)
+        let compact = available < 420
         let inset: CGFloat = compact ? 12 : 20
         let w = max(1, bounds.width - inset * 2)
-        let h = max(1, bounds.height - (compact ? 100 : 182))
+        let h = max(1, available - (compact ? 100 : 182))
         let page = canvas.committed.page.rect
         let scale = min(w / page.width, h / page.height)
         let size = CGSize(width: page.width * scale, height: page.height * scale)
-        let top = compact ? CGFloat(50) : max(74, (bounds.height - size.height - 56) * 0.42)
+        let top = compact ? CGFloat(50) : max(74, (available - size.height - 56) * 0.42)
         header.frame = CGRect(x: inset, y: 0, width: w, height: 48)
         paper.frame = CGRect(x: (bounds.width - size.width) / 2, y: top, width: size.width, height: size.height)
         paper.layer.borderColor = UIColor.separator.cgColor
@@ -116,8 +139,9 @@ import UIKit
         line.addLine(to: CGPoint(x: size.width * 0.92, y: size.height * 0.78))
         guide.path = line
         canvas.frame = paper.bounds
-        actions.frame = CGRect(x: paper.frame.minX, y: paper.frame.maxY + (compact ? 0 : 8),
-                               width: size.width, height: 48)
+        let barWidth = min(w, max(size.width, 300))
+        actions.frame = CGRect(x: (bounds.width - barWidth) / 2, y: paper.frame.maxY + (compact ? 0 : 8),
+                               width: barWidth, height: 48)
         hint.isHidden = compact
         hint.frame = CGRect(x: inset, y: actions.frame.maxY + 12, width: w, height: 24)
     }
@@ -130,9 +154,13 @@ import UIKit
         redo.isEnabled = enabled && state.canRedo && !state.isSettling
         clear.isEnabled = done.isEnabled
         tools.isEnabled = enabled
+        drawingTools.isEnabled = enabled
+        drawingTools.isSelected = canvas.showsSystemTools
         let erasing = canvas.tool.isEraser
         let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
-        let toolName = canvas.tool.eraserMode == .partial ? (chinese ? "局部擦" : "Partial") :
+        let toolName = canvas.tool.isLasso ? (chinese ? "套索" : "Lasso") :
+            canvas.tool.guide != nil ? (chinese ? "图形" : "Shape") :
+            canvas.tool.eraserMode == .partial ? (chinese ? "局部擦" : "Partial") :
             erasing ? (chinese ? "橡皮" : "Eraser") : (chinese ? "画笔" : "Pen")
         if tools.configuration?.title != toolName {
             tools.configuration?.title = toolName
@@ -140,13 +168,22 @@ import UIKit
         }
     }
 
-    @objc private func showTools() { shortcuts?.show(from: tools) }
+    @objc private func showTools() {
+        if canvas.showsSystemTools { canvas.showsSystemTools = false; refresh() }
+        shortcuts?.show(from: tools)
+    }
+
+    @objc private func togglePicker() {
+        canvas.showsSystemTools.toggle()
+        refresh()
+        setNeedsLayout()
+    }
 
     private func select(_ action: PencilPalette.Action) {
         guard !working, !cancelled else { return }
         switch action {
         case .pen, .eraser, .partial:
-            if canvas.tool.brush != nil { pen = canvas.tool }
+            if canvas.tool.brush != nil, canvas.tool.guide == nil { pen = canvas.tool }
             let next: InkTool
             if action == .pen { next = pen }
             else if action == .partial {

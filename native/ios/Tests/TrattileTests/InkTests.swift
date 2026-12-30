@@ -161,6 +161,8 @@ final class InkTests: XCTestCase {
         editor.removeFromSuperview()
         editor.drawingChanged(PKDrawing(strokes: [line(), line(), line()]))
         XCTAssertEqual(interruptions, 1)
+        XCTAssertEqual(editor.lastInputIssue?.cause, .detachedBeforeConfirmation)
+        XCTAssertEqual(editor.lastInputIssue?.edit, .finish)
         XCTAssertEqual(editor.committed.strokeCount, 2)
         XCTAssertTrue(editor.state.interrupted)
     }
@@ -178,6 +180,8 @@ final class InkTests: XCTestCase {
             cleared.fulfill()
         }
         await fulfillment(of: [cleared], timeout: 4)
+        XCTAssertEqual(editor.lastInputIssue?.cause, .confirmationTimeout)
+        XCTAssertEqual(editor.lastInputIssue?.edit, .clear)
         XCTAssertFalse(editor.state.interrupted)
         XCTAssertFalse(editor.state.isSettling)
         XCTAssertNil(surface.delegate)
@@ -231,6 +235,9 @@ final class InkTests: XCTestCase {
             else { XCTFail("Unconfirmed ink was delivered") }
         }
         await fulfillment(of: [response], timeout: 5)
+        XCTAssertEqual(editor.lastInputIssue?.cause, .confirmationTimeout)
+        XCTAssertEqual(editor.lastInputIssue?.pendingCount, 1)
+        XCTAssertEqual(editor.lastInputIssue?.edit, .finish)
         XCTAssertFalse(editor.state.interrupted)
         XCTAssertFalse(editor.state.isSettling)
         XCTAssertEqual(editor.committed.strokeCount, 1)
@@ -312,6 +319,7 @@ final class InkTests: XCTestCase {
         XCTAssertNotNil(cropped.drawing.strokes.first?.mask)
         let visible = try bounds(XCTUnwrap(cropped.render(width: 1920, height: 1080).cgImage))
         XCTAssertLessThan(visible.maxX, 267)
+        XCTAssertLessThan(try XCTUnwrap(cropped.inkBounds).maxX, 270)
         editor.undo { XCTAssertNil(try? $0.get().drawing.strokes.first?.mask) }
         editor.redo { XCTAssertNotNil(try? $0.get().drawing.strokes.first?.mask) }
         editor.tool = .lasso
@@ -350,6 +358,139 @@ final class InkTests: XCTestCase {
             XCTAssertEqual(InkTool(native: tool.native)?.eraserMode, mode)
         }
         XCTAssertThrowsError(try InkTool(eraserDiameter: 257))
+    }
+
+    @MainActor func testGuideGeometryIsEditableAndUsesOneHistory() throws {
+        let a = CGPoint(x: 80, y: 110), b = CGPoint(x: 480, y: 380)
+        let editor = InkCanvas(page: page)
+        let surface = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        let manager = try XCTUnwrap(surface.undoManager)
+        XCTAssertFalse(manager.canUndo)
+        for guide in InkGuide.allCases {
+            let pen = try InkTool(penWidth: 12, argb: 0xff357ee2, guide: guide)
+            editor.tool = pen
+            XCTAssertNil(guide.stroke(from: a, to: a, tool: pen))
+            let stroke = try XCTUnwrap(guide.stroke(from: a, to: b, tool: pen))
+            editor.guideEnded(stroke)
+            XCTAssertTrue(manager.canUndo)
+            XCTAssertEqual(stroke.renderBounds.midX, 280, accuracy: 3)
+            XCTAssertEqual(stroke.renderBounds.midY, 245, accuracy: 3)
+        }
+        let saved = editor.committed
+        XCTAssertEqual(saved.strokeCount, 3)
+        manager.undo()
+        XCTAssertEqual(editor.committed.strokeCount, 2)
+        XCTAssertTrue(manager.canRedo)
+        manager.redo()
+        XCTAssertEqual(editor.committed.strokeCount, 3)
+        let reopened = try InkSnapshot.restore(page: page, data: saved.draft())
+        XCTAssertEqual(reopened.strokeCount, 3)
+        XCTAssertNotNil(reopened.inkBounds)
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 2) }
+        XCTAssertTrue(manager.canRedo)
+        editor.clear { XCTAssertEqual(try? $0.get().strokeCount, 0) }
+        XCTAssertFalse(manager.canRedo)
+        manager.undo()
+        XCTAssertEqual(editor.committed.strokeCount, 2)
+    }
+
+    @MainActor func testPickerItemRoutingRulerAndShortcutExclusion() throws {
+        guard #available(iOS 18, *) else { throw XCTSkip("Tool items require iOS 18") }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
+        let host = UIViewController()
+        window.rootViewController = host
+        let editor = InkCanvas(page: page)
+        host.view.addSubview(editor)
+        editor.frame = host.view.bounds
+        window.makeKeyAndVisible()
+        var actions: [PencilPalette.Action] = []
+        let shortcuts = PencilPalette(canvas: editor) { actions.append($0) }
+        defer { shortcuts.detach(); window.isHidden = true }
+        editor.showsSystemTools = true
+        let picker = try XCTUnwrap(editor.systemTools.picker)
+        XCTAssertNil(picker.stateAutosaveName)
+        XCTAssertFalse(picker.showsDrawingPolicyControls)
+        let surface = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        XCTAssertEqual(picker.toolItems.compactMap { $0 as? PKToolPickerInkingItem }.count, InkBrush.available.count)
+        let choices = picker.toolItems.compactMap { $0 as? PKToolPickerCustomItem }
+        XCTAssertEqual(choices.count, 3)
+        shortcuts.handle(.switchEraser, at: nil)
+        XCTAssertTrue(actions.isEmpty)
+        for item in picker.toolItems {
+            picker.selectedToolItem = item
+            editor.systemTools.toolPickerSelectedToolItemDidChange(picker)
+            if let ink = item as? PKToolPickerInkingItem {
+                XCTAssertEqual(editor.tool.brush?.ink, ink.inkingTool.inkType)
+            } else if item is PKToolPickerEraserItem {
+                XCTAssertEqual(editor.tool.eraserMode, .partial)
+            } else if item is PKToolPickerLassoItem {
+                XCTAssertTrue(editor.tool.isLasso)
+            } else if item is PKToolPickerCustomItem {
+                XCTAssertEqual(editor.tool.guide?.rawValue, String(item.identifier.split(separator: ".").last!))
+            }
+        }
+        picker.selectedToolItem = try XCTUnwrap(picker.toolItems.first)
+        editor.systemTools.toolPickerSelectedToolItemDidChange(picker)
+        picker.isRulerActive = true
+        XCTAssertTrue(surface.isRulerActive)
+        editor.showsSystemTools = false
+        XCTAssertFalse(surface.isRulerActive)
+        XCTAssertFalse(surface.isFirstResponder)
+        shortcuts.handle(.switchEraser, at: nil)
+        XCTAssertEqual(actions, [.eraser])
+        XCTAssertEqual(editor.committed.revision, 0)
+    }
+
+    @MainActor func testHistorySliderDoesNotDeliverAnUnconfirmedPreview() throws {
+        let editor = InkCanvas(page: page)
+        let source = HistorySlider(editor: editor)
+        let button = UIButton()
+        editor.enableHistorySlider(on: button)
+        editor.enableHistorySlider(on: button)
+        XCTAssertEqual(button.gestureRecognizers?.compactMap { $0 as? HistorySlider }.count, 1)
+        for _ in 0..<4 { editor.guideEnded(line()) }
+        let committed = editor.committed
+        let surface = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        XCTAssertEqual(editor.beginPreview(source), -4...0)
+        editor.preview(source, offset: -3)
+        XCTAssertEqual(surface.drawing.strokes.count, 1)
+        XCTAssertEqual(editor.committed.revision, committed.revision)
+        editor.finish { XCTAssertEqual(try? $0.get().strokeCount, nil) }
+        editor.cancelInput()
+        XCTAssertEqual(surface.drawing.strokes.count, 4)
+        XCTAssertEqual(editor.beginPreview(source), -4...0)
+        editor.endPreview(source, offset: -3)
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+        XCTAssertEqual(editor.beginPreview(source), -1...3)
+        editor.preview(source, offset: 2)
+        XCTAssertEqual(surface.drawing.strokes.count, 3)
+        editor.endPreview(source, offset: 2)
+        XCTAssertEqual(editor.committed.strokeCount, 3)
+        XCTAssertTrue(editor.state.canRedo)
+        editor.redo { XCTAssertEqual(try? $0.get().strokeCount, 4) }
+    }
+
+    @MainActor func testPickerMountsWhenActivatedBeforeWindowAttachment() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let editor = InkCanvas(page: page)
+        editor.showsSystemTools = true
+        editor.frame = CGRect(x: 0, y: 80, width: 752, height: 423)
+        let container = UIView(frame: host.view.bounds)
+        container.addSubview(editor)
+        host.view.addSubview(container)
+        editor.layoutIfNeeded()
+        let canvas = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        XCTAssertNotNil(editor.systemTools.picker)
+        XCTAssertTrue(canvas.isFirstResponder)
+        XCTAssertEqual(canvas.zoomScale, 752.0 / 1920, accuracy: 0.001)
+        container.removeFromSuperview()
+        XCTAssertFalse(canvas.isFirstResponder)
+        host.view.addSubview(container)
+        XCTAssertTrue(canvas.isFirstResponder)
     }
 
     @MainActor func testEraserAndCanvasHistory() throws {
