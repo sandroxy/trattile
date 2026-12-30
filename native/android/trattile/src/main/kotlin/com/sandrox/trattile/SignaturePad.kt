@@ -28,6 +28,9 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
     var onFinish: ((Result<InkSnapshot>) -> Unit)? = null
     var onCancel: (() -> Unit)? = null
 
+    /** Enable colors, additional pens and guides only when the host permits them. */
+    var allowsExtendedTools = false
+    private val palette by lazy { InkPalette(canvas) }
     private val density = resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).roundToInt()
     @Suppress("DEPRECATION")
@@ -54,6 +57,9 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
         setOnClickListener { action() }
     }
 
+    private val tools = button(text("Tools", "工具")) {
+        palette.show(allowsExtendedTools) { refresh() }
+    }
     private val done = button(text("Done", "完成")) { edit(true, canvas::finish) }
     private val undo = button(text("Undo", "撤销")) { edit(false, canvas::undo) }
     private val redo = button(text("Redo", "重做")) { edit(false, canvas::redo) }
@@ -81,7 +87,7 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
         done.setTypeface(done.typeface, Typeface.BOLD)
         clear.setTextColor(if (dark) 0xffff9898.toInt() else 0xffb12736.toInt())
         listOf(cancel, title, done).forEach { header.addView(it, LinearLayout.LayoutParams(0, -1, 1f)) }
-        listOf(undo, redo, clear).forEach { actions.addView(it, LinearLayout.LayoutParams(0, -1, 1f)) }
+        listOf(tools, undo, redo, clear).forEach { actions.addView(it, LinearLayout.LayoutParams(0, -1, 1f)) }
         hint.text = text("Sign above the line with your finger or pen", "请用手指或手写笔在横线上方签名")
         hint.gravity = Gravity.CENTER
         hint.setTextColor(if (dark) 0xffaab2c4.toInt() else 0xff566176.toInt())
@@ -147,11 +153,17 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
     private fun refresh() {
         val state = canvas.state
         val enabled = !working && !cancelled && !state.interrupted && !state.isDrawing
+        tools.isEnabled = enabled
+        tools.text = when ((canvas.tool as? InkTool.Eraser)?.mode) {
+            EraserMode.STROKE -> text("Stroke", "整笔橡皮")
+            EraserMode.PARTIAL -> text("Partial", "局部橡皮")
+            null -> text("Tools", "工具")
+        }
         done.isEnabled = enabled && (state.strokeCount > 0 || state.isSettling)
         undo.isEnabled = enabled && (state.canUndo || state.isSettling)
         redo.isEnabled = enabled && state.canRedo && !state.isSettling
         clear.isEnabled = done.isEnabled
-        listOf(done, undo, redo, clear).forEach { it.alpha = if (it.isEnabled) 1f else 0.36f }
+        listOf(tools, done, undo, redo, clear).forEach { it.alpha = if (it.isEnabled) 1f else 0.36f }
     }
 
     private fun edit(deliver: Boolean, action: ((Result<InkSnapshot>) -> Unit) -> Unit) {

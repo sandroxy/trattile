@@ -332,6 +332,118 @@ class InkCanvasTest {
         assertTrue(loaded.render(960, 540).getPixel(110, 100) ushr 24 > 0)
     }
 
+    @Test fun shapedMarksMoveWithTheirCutsAsOneEdit() = editing {
+        val before = complete {
+            editor.tool = InkTool.Pen(30f, kind = InkBrush.MONOLINE)
+            editor.guide = InkGuide.LINE
+            line(120f, 120f, 600f, 120f)
+            editor.tool = InkTool.Eraser(80f, EraserMode.PARTIAL)
+            line(280f, 70f, 280f, 155f)
+            editor.finish(it)
+        }
+        val after = complete {
+            editor.tool = InkTool.Pen()
+            editor.guide = InkGuide.LASSO
+            touch(MotionEvent.ACTION_DOWN, 60f, 60f)
+            touch(MotionEvent.ACTION_MOVE, 660f, 60f)
+            touch(MotionEvent.ACTION_MOVE, 660f, 175f)
+            touch(MotionEvent.ACTION_MOVE, 60f, 175f)
+            touch(MotionEvent.ACTION_UP, 60f, 60f)
+            assertSame(before, editor.committed)
+            line(170f, 120f, 200f, 300f)
+            editor.finish(it)
+        }
+        assertEquals(3L, after.revision)
+        val image = after.render(960, 540)
+        assertEquals(0, image.getPixel(170, 120))
+        assertEquals(0, image.getPixel(310, 300))
+        assertTrue(image.getPixel(200, 300) ushr 24 > 0)
+        assertTrue(image.sameAs(InkSnapshot.restore(page, after.draft()).render(960, 540)))
+        assertTrue(before.render(960, 540).sameAs(complete(editor::undo).render(960, 540)))
+        assertTrue(image.sameAs(complete(editor::redo).render(960, 540)))
+        val shapes = complete {
+            editor.guide = InkGuide.RECTANGLE
+            line(80f, 60f, 280f, 235f)
+            editor.guide = InkGuide.ELLIPSE
+            line(340f, 60f, 540f, 260f)
+            editor.finish(it)
+        }
+        assertEquals(3, shapes.strokeCount)
+        assertTrue(shapes.render(960, 540).sameAs(InkSnapshot.restore(page, shapes.draft()).render(960, 540)))
+    }
+
+    @Test fun stylusTakesOverPalmAndTemporaryErasersPreserveThePen() = editing {
+        ui {
+            val pen = InkTool.Pen(40f, kind = InkBrush.MONOLINE)
+            editor.tool = pen
+            val now = SystemClock.uptimeMillis()
+            var time = now
+            fun send(action: Int, x: Float, y: Float, palm: Boolean = false, button: Boolean = false,
+                     type: Int = MotionEvent.TOOL_TYPE_STYLUS) {
+                val properties = Array(if (palm) 2 else 1) { i -> MotionEvent.PointerProperties().apply {
+                    id = if (palm && i == 0) 0 else 1
+                    toolType = if (id == 0) MotionEvent.TOOL_TYPE_FINGER else type
+                } }
+                val coords = Array(properties.size) { i -> MotionEvent.PointerCoords().apply {
+                    this.x = if (properties[i].id == 0) 55f else x
+                    this.y = if (properties[i].id == 0) 35f else y
+                    pressure = 1f
+                } }
+                time += 16L
+                val event = MotionEvent.obtain(now, time, action, properties.size, properties, coords, 0,
+                    if (button) MotionEvent.BUTTON_STYLUS_PRIMARY else 0, 1f, 1f, 0, 0,
+                    android.view.InputDevice.SOURCE_STYLUS, 0)
+                try {
+                    if (action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_HOVER_EXIT)
+                        assertTrue(editor.onHoverEvent(event))
+                    else assertTrue(editor.dispatchTouchEvent(event))
+                } finally { event.recycle() }
+            }
+            send(MotionEvent.ACTION_HOVER_MOVE, 300f, 200f)
+            send(MotionEvent.ACTION_HOVER_EXIT, 300f, 200f)
+            assertEquals(0, editor.committed.strokeCount)
+            touch(MotionEvent.ACTION_DOWN, 55f, 35f)
+            val second = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+            send(MotionEvent.ACTION_POINTER_DOWN or second, 120f, 200f, palm = true)
+            send(MotionEvent.ACTION_MOVE, 260f, 200f, palm = true)
+            send(MotionEvent.ACTION_POINTER_UP or second, 420f, 200f, palm = true)
+            touch(MotionEvent.ACTION_UP, 55f, 35f)
+            assertEquals(1, editor.committed.strokeCount)
+            assertTrue(editor.committed.inkBounds!!.top > 340f)
+            editor.shortcutEraser = InkTool.Eraser(80f, EraserMode.PARTIAL)
+            send(MotionEvent.ACTION_DOWN, 200f, 150f, button = true)
+            send(MotionEvent.ACTION_UP, 200f, 275f)
+            assertEquals(2L, editor.committed.revision)
+            assertEquals(0, editor.committed.render(960, 540).getPixel(200, 200))
+            editor.shortcutEraser = InkTool.Eraser()
+            send(MotionEvent.ACTION_DOWN, 330f, 150f, type = MotionEvent.TOOL_TYPE_ERASER)
+            send(MotionEvent.ACTION_UP, 330f, 275f, type = MotionEvent.TOOL_TYPE_ERASER)
+            assertEquals(0, editor.committed.strokeCount)
+            assertEquals(pen, editor.tool)
+        }
+    }
+
+    @Test fun eraserPreviewLeavesTheHostAndHistoryIntactOnCancel() = editing {
+        ui {
+            editor.tool = InkTool.Pen(28f, kind = InkBrush.MONOLINE)
+            line(100f, 180f, 660f, 180f)
+            val before = editor.committed
+            editor.tool = InkTool.Eraser(100f, EraserMode.PARTIAL)
+            touch(MotionEvent.ACTION_DOWN, 300f, 120f)
+            touch(MotionEvent.ACTION_MOVE, 300f, 240f)
+            val view = android.graphics.Bitmap.createBitmap(960, 540, android.graphics.Bitmap.Config.ARGB_8888)
+            val surface = android.graphics.Canvas(view)
+            surface.drawColor(0xffeec424.toInt())
+            editor.draw(surface)
+            assertEquals(0xffeec424.toInt(), view.getPixel(300, 180))
+            assertNotEquals(0xffeec424.toInt(), view.getPixel(450, 180))
+            touch(MotionEvent.ACTION_CANCEL, 300f, 240f)
+            assertSame(before, editor.committed)
+            editor.draw(surface)
+            assertNotEquals(0xffeec424.toInt(), view.getPixel(300, 180))
+        }
+    }
+
     private fun expect(reason: InkFailure, block: () -> Unit) {
         val error = assertThrows(InkException::class.java, block)
         assertEquals(reason, error.reason)

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.graphics.Paint
 import android.os.Build
 import android.view.MotionEvent
 import android.view.View
@@ -24,9 +25,19 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     private val inverse = Matrix()
     private val visiblePage = RectF()
     private val renderer = CanvasStrokeRenderer.create()
-    private val tipPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clearing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+    }
     private var contact: InkContact? = null
     private var interrupted = false
+    private var selection: InkSelection? = null
+    private var unit = 1f
+    private var outline = guidePaint(unit)
+    private val cursor = RectF()
+    private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     // Separate display lists keep confirmed geometry out of the per-sample draw path.
     private val dry = object : View(context) {
@@ -34,20 +45,68 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     }
     private val live = object : View(context) {
         override fun onDraw(canvas: Canvas) {
-            val input = contact ?: return
+            val input = contact
             val checkpoint = canvas.save()
             canvas.concat(transform)
             canvas.clipRect(committed.pageRect())
-            if (input.tip != null) canvas.drawPath(input.tip.path, tipPaint.apply {
+            if (input == null) {
+                selection?.let { canvas.drawRect(it.bounds, outline) }
+                if (!cursor.isEmpty) {
+                    cursorPaint.color = 0xd0ffffff.toInt()
+                    cursorPaint.strokeWidth = 3 * unit
+                    canvas.drawOval(cursor, cursorPaint)
+                    cursorPaint.color = 0xff253d66.toInt()
+                    cursorPaint.strokeWidth = 1.35f * unit
+                    canvas.drawOval(cursor, cursorPaint)
+                }
+            } else if (input.partial != null) {
+                val radius = (input.tool as InkTool.Eraser).diameter / 2
+                clearing.style = Paint.Style.STROKE
+                clearing.strokeWidth = radius * 2
+                canvas.drawPath(input.partial, clearing)
+                clearing.style = Paint.Style.FILL
+                canvas.drawCircle(input.endX, input.endY, radius, clearing)
+                cursorPaint.color = 0xff556992.toInt()
+                cursorPaint.strokeWidth = unit
+                canvas.drawCircle(input.endX, input.endY, radius, cursorPaint)
+            } else if (input.guided != null) input.guided.draw(canvas, outline)
+            else if (input.tip != null) canvas.drawPath(input.tip.path, tipPaint.apply {
                 color = (input.tool as InkTool.Pen).argb
             }) else renderer.draw(canvas, input.stroke, transform)
             canvas.restoreToCount(checkpoint)
         }
     }
 
+    // Isolate the live preview from the host's background. Commit geometry only on release.
+    override fun dispatchDraw(canvas: Canvas) {
+        if (contact?.partial == null) return super.dispatchDraw(canvas)
+        val checkpoint = canvas.saveLayer(visiblePage, null)
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(checkpoint)
+    }
+
     /** Changes affect subsequent strokes only. */
     var tool: InkTool = InkTool.Pen()
+        set(value) {
+            field = value
+            if (value is InkTool.Eraser) {
+                shortcutEraser = value
+                guide = InkGuide.FREEHAND
+            }
+            resetOverlays()
+        }
+    /** The pen side button and inverted tip temporarily use the last eraser. */
+    var shortcutEraser: InkTool.Eraser = InkTool.Eraser()
+    var guide: InkGuide = InkGuide.FREEHAND
+        set(value) {
+            field = value
+            resetOverlays()
+        }
     var stylusOnly: Boolean = false
+        set(value) {
+            field = value
+            if (value && contact?.stylus == false) cancelInput()
+        }
     var onStateChange: ((InkState) -> Unit)? = null
 
     /** Last confirmed version, even during a gesture. Use finish for delivery. */
@@ -73,21 +132,60 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         transform.setRectToRect(committed.pageRect(), visiblePage, Matrix.ScaleToFit.CENTER)
         transform.mapRect(visiblePage, committed.pageRect())
         transform.invert(inverse)
+        unit = inverse.mapRadius(resources.displayMetrics.density).coerceAtLeast(0.001f)
+        outline = guidePaint(unit)
         dry.invalidate()
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean = true
 
+    private fun MotionEvent.isPen(index: Int) = getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS ||
+        getToolType(index) == MotionEvent.TOOL_TYPE_ERASER
+
+    private fun MotionEvent.selected(index: Int): InkTool =
+        if (getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
+            (isPen(index) && isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY))) shortcutEraser else tool
+
+    private fun resetOverlays() {
+        selection = null
+        cursor.setEmpty()
+        live.invalidate()
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (!isEnabled || !event.isPen(0)) return super.onHoverEvent(event)
+        cursor.setEmpty()
+        if (event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && visiblePage.contains(event.x, event.y)) {
+            val size = when (val item = event.selected(0)) {
+                is InkTool.Pen -> item.width
+                is InkTool.Eraser -> item.diameter
+            }
+            cursor.set(event.x, event.y, event.x, event.y)
+            inverse.mapRect(cursor)
+            val r = maxOf(2f * unit, size / 2)
+            cursor.inset(-r, -r)
+        }
+        live.invalidate()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (!isEnabled || interrupted || !visiblePage.contains(event.x, event.y)) return false
-            val type = event.getToolType(0)
-            if (stylusOnly && type != MotionEvent.TOOL_TYPE_STYLUS && type != MotionEvent.TOOL_TYPE_ERASER) return false
-            cancelInput()
+        val first = action == MotionEvent.ACTION_DOWN
+        val replaceFinger = action == MotionEvent.ACTION_POINTER_DOWN &&
+            event.isPen(event.actionIndex) && contact?.stylus != true
+        if (first || replaceFinger) {
+            val i = event.actionIndex
+            if (!isEnabled || interrupted || !visiblePage.contains(event.getX(i), event.getY(i))) return !first
+            if (stylusOnly && !event.isPen(i)) return false
+            cursor.setEmpty()
             parent?.requestDisallowInterceptTouchEvent(true)
-            val selected = if (type == MotionEvent.TOOL_TYPE_ERASER) InkTool.Eraser() else tool
-            contact = InkContact(event, selected, inverse)
+            val chosen = event.selected(i)
+            val guided = if (guide != InkGuide.FREEHAND && chosen is InkTool.Pen) {
+                GuideContact(guide, chosen, selection, committed.pageRect(), unit)
+            } else null
+            contact = InkContact(event, chosen, inverse, guided)
+            invalidate()
             requestUnbufferedDispatch(event)
         }
         val input = contact ?: return true
@@ -107,30 +205,41 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
             return true
         }
         if (release) {
-            val stroke = input.stroke.toImmutable()
             contact = null
             try {
-                when (val current = input.tool) {
-                    is InkTool.Pen -> history.replace(committed.strokes + InkMark(stroke, current.kind))
-                    is InkTool.Eraser -> {
-                        val sweep = Sweep.outline(stroke.shape)
-                        history.replace(committed.strokes.mapNotNull { it.erase(sweep, current.mode) })
-                    }
+                selection = if (input.guided != null) input.guided.commit(history, input.type)
+                else {
+                    applyStroke(input)
+                    null
                 }
             } catch (_: InkException) {
                 interrupted = true
             }
             dry.invalidate()
+            invalidate()
         }
         live.invalidate()
-        if (release || action == MotionEvent.ACTION_DOWN) notifyState()
+        if (release || first || replaceFinger) notifyState()
         return true
+    }
+
+    private fun applyStroke(input: InkContact) {
+        val stroke = input.stroke.toImmutable()
+        when (val current = input.tool) {
+            is InkTool.Pen -> history.replace(committed.strokes + InkMark(stroke, current.kind))
+            is InkTool.Eraser -> {
+                val sweep = Sweep.outline(stroke.shape)
+                history.replace(committed.strokes.mapNotNull { it.erase(sweep, current.mode) })
+            }
+        }
     }
 
     /** Discard only the live contact. Previously released strokes still belong to this page. */
     fun cancelInput() {
+        resetOverlays()
         if (contact == null) return
         contact = null
+        invalidate()
         live.invalidate()
         notifyState()
     }
@@ -157,6 +266,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         edit()
         val result = committed
         if (before !== result) {
+            resetOverlays()
             dry.invalidate()
             notifyState()
         }

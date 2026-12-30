@@ -81,6 +81,8 @@ On iOS, tap the current tool for a pen, whole-stroke eraser, undo and redo. On s
 
 Set `InkTool.Pen(width = 12f, argb = 0xff183458.toInt(), kind = InkBrush.NIB)` to switch brushes. Choose a pressure pen, monoline, highlighter, dashed line, broad nib or shading brush. The high byte controls opacity. Shading responds to available tilt, orientation and pressure axes. Select `InkTool.Eraser(60f, EraserMode.PARTIAL)` to remove part of a mark. The default is `STROKE`. Editable drafts retain hidden paths. Never use erasing to redact a draft.
 
+Retain an `InkPalette(editor)` and call `show()` for the tool sheet. SignaturePad limits it to the current pen and both erasers unless the host sets `allowsExtendedTools`. Set `editor.guide` with a pen for a line, rectangle, ellipse or lasso. Drag inside a selection to move it. Where reported by the device, hover previews the tool diameter and the primary stylus button or an inverted tip temporarily uses `shortcutEraser`.
+
 ## Editing and delivery
 
 - Bind one page to each editor. Dimensions and brush widths use logical page units. The canvas centers and fits the content. Transform the background and canvas together when zooming, moving or rotating. Change the content revision when replacing the background.

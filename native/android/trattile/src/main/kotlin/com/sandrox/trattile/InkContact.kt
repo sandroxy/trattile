@@ -10,19 +10,24 @@ import androidx.ink.strokes.StrokeInput
 import kotlin.math.PI
 
 /** One captured pointer and transform. Feed batched historical samples before the current sample. */
-internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix) {
-    val pointer = start.getPointerId(0)
+internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix, val guided: GuideContact?) {
+    val pointer = start.getPointerId(start.actionIndex)
     val stroke = InProgressStroke().apply { start(tool.brush()) }
+    val partial = if (tool is InkTool.Eraser && tool.mode == EraserMode.PARTIAL) android.graphics.Path() else null
+    val endX get() = lastX
+    val endY get() = lastY
     val tip = if (tool is InkTool.Pen && tool.kind.shaped) TipPath(tool.kind, tool.width) else null
     private val fromView = Matrix(inverse)
     private val began = start.eventTime
     private val point = FloatArray(2)
     private val batch = MutableStrokeInputBatch()
-    private val type = when (start.getToolType(0)) {
+    val type = when (start.getToolType(start.actionIndex)) {
         MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
         MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> InputToolType.STYLUS
         else -> InputToolType.TOUCH
     }
+    val stylus = type == InputToolType.STYLUS
+    private val raw = StrokeInput()
     private val device = start.device
     private val source = start.source
     private val pressure = reports(MotionEvent.AXIS_PRESSURE)
@@ -55,7 +60,10 @@ internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix
                 // Give the model a monotonic clock while checking order against the device clock.
                 val time = maxOf(eventTime, lastTime + 1)
                 if (time > 86400000L) return false
-                batch.add(
+                partial?.let {
+                    if (lastTime < 0) it.moveTo(x, y) else it.lineTo(x, y)
+                }
+                if (guided != null) guided.sample(x, y) else batch.add(
                     type, x, y, time,
                     pressure = if (pressure) axis(MotionEvent.AXIS_PRESSURE).coerceIn(0f, 1f) else StrokeInput.NO_PRESSURE,
                     tiltRadians = if (tilt) axis(MotionEvent.AXIS_TILT).coerceIn(0f, (PI / 2).toFloat()) else StrokeInput.NO_TILT,
@@ -63,8 +71,7 @@ internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix
                         ((axis(MotionEvent.AXIS_ORIENTATION) + PI / 2).mod(2 * PI)).toFloat()
                     } else StrokeInput.NO_ORIENTATION
                 )
-                tip?.let {
-                    val raw = StrokeInput()
+                if (guided == null) tip?.let {
                     batch.populate(batch.size - 1, raw)
                     it.add(x, y, raw.pressure, raw.tiltRadians, raw.orientationRadians)
                 }
@@ -74,6 +81,7 @@ internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix
                 lastTime = time
             }
             if (lastTime < 0) return false
+            if (guided != null) return true
             if (!batch.isEmpty()) stroke.enqueueInputs(batch, ImmutableStrokeInputBatch.EMPTY)
             if (finish) stroke.finishInput()
             stroke.updateShape()
