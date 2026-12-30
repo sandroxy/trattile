@@ -31,6 +31,8 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         strokeCap = Paint.Cap.ROUND
         xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
     }
+    private var preview: InkSnapshot? = null
+    private var slider: HistorySlider? = null
     private var contact: InkContact? = null
     private var interrupted = false
     private var selection: InkSelection? = null
@@ -41,7 +43,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
 
     // Separate display lists keep confirmed geometry out of the per-sample draw path.
     private val dry = object : View(context) {
-        override fun onDraw(canvas: Canvas) = committed.draw(canvas, renderer, transform)
+        override fun onDraw(canvas: Canvas) = (preview ?: committed).draw(canvas, renderer, transform)
     }
     private val live = object : View(context) {
         override fun onDraw(canvas: Canvas) {
@@ -170,6 +172,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (preview != null) return false
         val action = event.actionMasked
         val first = action == MotionEvent.ACTION_DOWN
         val replaceFinger = action == MotionEvent.ACTION_POINTER_DOWN &&
@@ -234,8 +237,37 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         }
     }
 
+    /** Attach long-press history preview to an existing button. Keeps normal clicks intact. */
+    fun enableHistorySlider(button: View) {
+        button.setOnLongClickListener {
+            if (state.isDrawing || interrupted || !isAttachedToWindow || preview != null ||
+                (!history.canUndo && !history.canRedo)) return@setOnLongClickListener false
+            resetOverlays()
+            preview = committed
+            slider = HistorySlider(this, history.offsets)
+            slider?.show(button)
+            true
+        }
+    }
+
+    internal fun previewHistory(offset: Int) {
+        if (preview == null) return
+        preview = history.preview(offset)
+        dry.invalidate()
+    }
+
+    internal fun endPreview(offset: Int) {
+        if (preview == null) return
+        slider = null
+        preview = null
+        history.seek(offset)
+        dry.invalidate()
+        notifyState()
+    }
+
     /** Discard only the live contact. Previously released strokes still belong to this page. */
     fun cancelInput() {
+        slider?.dismiss()
         resetOverlays()
         if (contact == null) return
         contact = null
@@ -257,6 +289,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     }
 
     private fun request(edit: () -> Unit, completion: (Result<InkSnapshot>) -> Unit) {
+        if (preview != null) return completion(Result.failure(InkException(InkFailure.BUSY)))
         if (interrupted || contact != null) {
             val reason = if (interrupted) InkFailure.INTERRUPTED else InkFailure.ACTIVE_INPUT
             completion(Result.failure(InkException(reason)))

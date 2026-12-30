@@ -444,6 +444,26 @@ class InkCanvasTest {
         }
     }
 
+    @Test fun historyPreviewDoesNotBranchUntilANewEdit() = editing {
+        val saved = complete {
+            repeat(5) { index -> line(40f + 120f * index, 180f) }
+            editor.finish(it)
+        }
+        val history = InkHistory(InkSnapshot(page))
+        for (i in 1..5) history.replace(saved.strokes.take(i))
+        assertEquals(-5..0, history.offsets)
+        assertEquals(2, history.preview(-3).strokeCount)
+        assertEquals(5, history.snapshot.strokeCount)
+        history.seek(-3)
+        assertEquals(-2..3, history.offsets)
+        assertEquals(5, history.preview(3).strokeCount)
+        history.seek(2)
+        assertEquals(4, history.snapshot.strokeCount)
+        history.undo()
+        history.replace(emptyList())
+        assertFalse(history.canRedo)
+    }
+
     private fun expect(reason: InkFailure, block: () -> Unit) {
         val error = assertThrows(InkException::class.java, block)
         assertEquals(reason, error.reason)

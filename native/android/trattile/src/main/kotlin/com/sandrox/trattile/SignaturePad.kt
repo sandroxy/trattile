@@ -114,6 +114,8 @@ class SignaturePad(context: Context, initial: InkSnapshot) : FrameLayout(context
         addView(paper)
         addView(actions)
         addView(hint)
+        canvas.enableHistorySlider(undo)
+        canvas.enableHistorySlider(redo)
         canvas.onStateChange = { refresh() }
         refresh()
     }

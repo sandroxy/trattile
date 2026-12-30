@@ -89,7 +89,7 @@ iOS 签名面板的工具盘提供画笔、整笔橡皮、局部橡皮、撤销�
 
 通过 `InkTool.Pen(width = 12f, argb = 0xff183458.toInt(), kind = InkBrush.NIB)` 切换笔刷。内置压感笔、等宽笔、荧光笔、虚线、宽尖笔和侧锋笔。颜色的高字节控制不透明度。侧锋笔根据设备提供的方向、倾角和压力改变形态。使用 `InkTool.Eraser(60f, EraserMode.PARTIAL)` 擦掉局部，默认 `STROKE` 擦掉整笔。草稿会保留被遮住的轨迹，擦除不能用来给可编辑文件脱敏。
 
-自定义画布可持有 `InkPalette(editor)` 并调用 `show()`。签名板默认只显示当前笔和两种橡皮，宿主可设置 `allowsExtendedTools`。画笔配合 `editor.guide` 可画直线、矩形、椭圆或套索圈选后拖动。支持悬停范围提示，笔侧键或倒置笔尖可临时使用 `shortcutEraser`。系统需向应用提供这些事件。
+自定义画布可持有 `InkPalette(editor)` 并调用 `show()`。签名板默认只显示当前笔和两种橡皮，宿主可设置 `allowsExtendedTools`。画笔配合 `editor.guide` 可画直线、矩形、椭圆或套索圈选后拖动。支持悬停范围提示，笔侧键或倒置笔尖可临时使用 `shortcutEraser`。系统需向应用提供这些事件。长按撤销或重做可调出历史滑块，拖动预览后点应用确认，点外侧取消。自定义按钮可用 `editor.enableHistorySlider(button)` 接入。
 
 ## 编辑与交付
 

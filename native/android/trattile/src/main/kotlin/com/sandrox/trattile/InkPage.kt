@@ -74,6 +74,18 @@ internal class InkHistory(initial: InkSnapshot) {
     private val future = ArrayDeque<List<InkMark>>()
     val canUndo get() = past.isNotEmpty()
     val canRedo get() = future.isNotEmpty()
+    val offsets get() = -past.size..future.size
+
+    fun preview(offset: Int): InkSnapshot {
+        if (offset == 0 || offset !in offsets) return snapshot
+        val marks = if (offset < 0) past[past.size + offset] else future[future.size - offset]
+        return InkSnapshot(snapshot.page, snapshot.revision, marks)
+    }
+
+    fun seek(offset: Int) {
+        if (offset !in offsets) return
+        repeat(kotlin.math.abs(offset)) { if (offset < 0) undo() else redo() }
+    }
 
     fun replace(next: List<InkMark>) {
         if (next == snapshot.strokes) return
