@@ -1,8 +1,15 @@
 import PencilKit
 
-public enum InkFailure: String, Error {
+public enum InkFailure: String, LocalizedError {
     case invalidConfiguration, activeInput, busy, interrupted
     case noInk, invalidOutput, invalidDraft, wrongPage, limitExceeded
+
+    public var recoverySuggestion: String? {
+        guard self == .interrupted else { return nil }
+        return Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
+            ? "末笔未能确认。请检查已保留的笔迹，必要时补写后再试。"
+            : "The last stroke could not be confirmed. Check the remaining ink and redraw if needed before retrying."
+    }
 }
 
 /// Identity and size in logical units. Change the revision when replacing the background.

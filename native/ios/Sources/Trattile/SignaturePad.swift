@@ -16,6 +16,9 @@ import UIKit
     private let undo = UIButton(type: .system)
     private let redo = UIButton(type: .system)
     private let clear = UIButton(type: .system)
+    private let tools = UIButton(type: .system)
+    private var shortcuts: PencilPalette?
+    private var pen: InkTool
     private var working = false
     private var cancelled = false
 
@@ -23,13 +26,14 @@ import UIKit
 
     public init(initial: InkSnapshot) {
         canvas = InkCanvas(initial: initial)
+        pen = try! InkTool(penWidth: min(256, max(0.5, CGFloat(initial.page.width) / 142)))
         super.init(frame: .zero)
         backgroundColor = .systemGroupedBackground
         let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
         func text(_ en: String, _ zh: String) -> String { chinese ? zh : en }
         let cancel = UIButton(type: .system)
-        func configure(_ button: UIButton, _ title: String, _ id: String, _ action: Selector) {
-            button.setTitle(title, for: .normal)
+        func configure(_ button: UIButton, _ title: String?, _ id: String, _ action: Selector) {
+            if let title { button.setTitle(title, for: .normal) }
             button.accessibilityIdentifier = "trattile." + id
             button.titleLabel?.font = .preferredFont(forTextStyle: .body)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -43,6 +47,14 @@ import UIKit
         configure(undo, text("Undo", "撤销"), "undo", #selector(undoEdit))
         configure(redo, text("Redo", "重做"), "redo", #selector(redoEdit))
         configure(clear, text("Clear", "清空"), "clear", #selector(clearInk))
+        configure(tools, nil, "tools", #selector(showTools))
+        tools.accessibilityLabel = text("Choose tool", "选择工具")
+        var style = UIButton.Configuration.plain()
+        style.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        style.imagePlacement = .trailing
+        style.imagePadding = 4
+        style.contentInsets = .zero
+        tools.configuration = style
         clear.tintColor = .systemRed
         done.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         let title = UILabel()
@@ -59,7 +71,7 @@ import UIKit
             addSubview(stack)
         }
         [cancel, title, done].forEach(header.addArrangedSubview)
-        [undo, redo, clear].forEach(actions.addArrangedSubview)
+        [tools, undo, redo, clear].forEach(actions.addArrangedSubview)
         hint.font = .preferredFont(forTextStyle: .subheadline)
         hint.textColor = .secondaryLabel
         hint.textAlignment = .center
@@ -77,7 +89,8 @@ import UIKit
         paper.addSubview(canvas)
         canvas.accessibilityIdentifier = "trattile.canvas"
         canvas.accessibilityLabel = text("Signature area", "签名区域")
-        canvas.tool = try! InkTool(penWidth: min(256, max(0.5, CGFloat(initial.page.width) / 142)))
+        canvas.tool = pen
+        shortcuts = PencilPalette(canvas: canvas) { [weak self] in self?.select($0) }
         canvas.onStateChange = { [weak self] _ in self?.refresh() }
         refresh()
     }
@@ -116,6 +129,29 @@ import UIKit
         undo.isEnabled = enabled && (state.canUndo || state.isSettling)
         redo.isEnabled = enabled && state.canRedo && !state.isSettling
         clear.isEnabled = done.isEnabled
+        tools.isEnabled = enabled
+        let erasing = canvas.tool.isEraser
+        let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
+        let toolName = erasing ? (chinese ? "橡皮" : "Eraser") : (chinese ? "画笔" : "Pen")
+        if tools.configuration?.title != toolName {
+            tools.configuration?.title = toolName
+            tools.accessibilityValue = toolName
+        }
+    }
+
+    @objc private func showTools() { shortcuts?.show(from: tools) }
+
+    private func select(_ action: PencilPalette.Action) {
+        guard !working, !cancelled else { return }
+        switch action {
+        case .pen, .eraser:
+            guard canvas.tool.isEraser != (action == .eraser) else { return }
+            if action == .eraser { pen = canvas.tool }
+            let next = action == .pen ? pen : try! InkTool(eraserDiameter: min(512, pen.width * 5))
+            performEdit(deliver: false, nextTool: next, canvas.finish)
+        case .undo: undoEdit()
+        case .redo: redoEdit()
+        }
     }
 
     @objc private func discard() {
@@ -131,12 +167,14 @@ import UIKit
     @objc private func redoEdit() { performEdit(deliver: false, canvas.redo) }
     @objc private func clearInk() { performEdit(deliver: false, canvas.clear) }
 
-    private func performEdit(deliver: Bool, _ edit: (@escaping InkCanvas.Completion) -> Void) {
+    private func performEdit(deliver: Bool, nextTool: InkTool? = nil,
+                             _ edit: (@escaping InkCanvas.Completion) -> Void) {
         guard !working, !cancelled else { return }
         working = true
         refresh()
         edit { [weak self] result in
             guard let self, !self.cancelled else { return }
+            if case .success = result, let nextTool { self.canvas.tool = nextTool }
             self.working = false
             self.refresh()
             if case .failure = result { self.onFinish?(result) }

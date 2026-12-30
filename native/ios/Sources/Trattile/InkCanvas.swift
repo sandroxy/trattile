@@ -9,14 +9,18 @@ private final class WritingSurface: PKCanvasView {
     weak var editor: InkCanvas?
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+        guard editor?.owns(canvasView) == true else { return }
         editor?.penBegan()
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        editor?.penEnded(cancelled: canvasView.drawingGestureRecognizer.state == .cancelled)
+        guard editor?.owns(canvasView) == true else { return }
+        let state = canvasView.drawingGestureRecognizer.state
+        editor?.penEnded(cancelled: state == .cancelled || state == .failed)
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard editor?.owns(canvasView) == true else { return }
         editor?.drawingChanged(canvasView.drawing)
     }
 }
@@ -25,12 +29,13 @@ private final class WritingSurface: PKCanvasView {
 @MainActor public final class InkCanvas: UIView {
     public typealias Completion = (Result<InkSnapshot, InkFailure>) -> Void
 
-    private let surface = WritingSurface()
+    private var surface = WritingSurface()
     private let eraser = StrokeEraser()
     private var history: InkHistory
     private let events = PenEvents()
     private var observed: PKDrawing?
     private var released = 0
+    private var lastEndMayCancel = false
     private var contact = false
     private var interrupted = false
     private var cancelling = false
@@ -38,9 +43,11 @@ private final class WritingSurface: PKCanvasView {
     private var timeout: DispatchWorkItem?
     private enum Edit { case finish, undo, redo, clear }
 
-    public var tool: InkTool = try! InkTool() { didSet { configureInput() } }
-    public var stylusOnly = false { didSet { configureInput() } }
+    public var tool: InkTool = try! InkTool() { didSet { inputNeedsUpdate = true; configureInput() } }
+    public var stylusOnly = false { didSet { inputNeedsUpdate = true; configureInput() } }
+    private var inputNeedsUpdate = true
     public var onStateChange: ((InkState) -> Void)?
+    var acceptsCommands: Bool { !interrupted && waiting == nil && !contact && !eraser.isDrawing }
 
     /// Last confirmed version. Use finish for delivery.
     public var committed: InkSnapshot { history.snapshot }
@@ -57,22 +64,30 @@ private final class WritingSurface: PKCanvasView {
         super.init(frame: .zero)
         isOpaque = false
         clipsToBounds = true
+        events.editor = self
+        eraser.onBegin = { [weak self] in self?.notify() }
+        eraser.onEnd = { [weak self] path in self?.erase(path) }
+        addSubview(eraser)
+        installSurface()
+    }
+
+    fileprivate func owns(_ view: PKCanvasView) -> Bool { view === surface }
+
+    private func installSurface() {
         surface.isOpaque = false
         surface.backgroundColor = .clear
         surface.overrideUserInterfaceStyle = .light
         surface.isScrollEnabled = false
         surface.bounces = false
         surface.contentInsetAdjustmentBehavior = .never
-        surface.drawing = initial.drawing
         if #available(iOS 17.0, *) { surface.maximumSupportedContentVersion = .version1 }
-        events.editor = self
+        surface.drawing = committed.drawing
         surface.delegate = events
         surface.drawingGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
-        eraser.onBegin = { [weak self] in self?.notify() }
-        eraser.onEnd = { [weak self] path in self?.erase(path) }
-        addSubview(surface)
-        addSubview(eraser)
+        insertSubview(surface, belowSubview: eraser)
+        inputNeedsUpdate = true
         configureInput()
+        setNeedsLayout()
     }
 
     @available(*, unavailable)
@@ -102,22 +117,27 @@ private final class WritingSurface: PKCanvasView {
     /// Ignore touches outside the page, leaving other controls and scroll views accessible.
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard super.point(inside: point, with: event), !interrupted, waiting == nil else { return false }
+        guard !inputNeedsUpdate else { return false }
         return surface.frame.contains(point)
     }
 
     private func configureInput() {
-        guard !contact, !eraser.isDrawing else { return }
-        let canWrite = waiting == nil && !interrupted
+        // Let PencilKit receive final pressure updates. Hit testing blocks new contacts
+        // during a command without disabling the recognizer or reassigning its tool.
+        guard inputNeedsUpdate, !contact, !eraser.isDrawing, released == 0 else { return }
+        inputNeedsUpdate = false
+        let canWrite = !interrupted
         surface.isUserInteractionEnabled = canWrite && !tool.isEraser
         surface.drawingPolicy = stylusOnly ? .pencilOnly : .anyInput
         if !tool.isEraser { surface.tool = tool.pen }
-        eraser.isUserInteractionEnabled = canWrite && tool.isEraser && released == 0
+        eraser.isUserInteractionEnabled = canWrite && tool.isEraser
         eraser.diameter = tool.width
         eraser.stylusOnly = stylusOnly
     }
 
     func penBegan() {
         guard !interrupted, !contact else { return }
+        lastEndMayCancel = false
         contact = true
         notify()
     }
@@ -125,6 +145,7 @@ private final class WritingSurface: PKCanvasView {
     func penEnded(cancelled: Bool) {
         guard contact else { return }
         contact = false
+        lastEndMayCancel = !cancelled && !cancelling
         if cancelled || cancelling {
             // There can be a drawing notification before a cancelled gesture ends.
             if released == 0, observed != nil {
@@ -155,7 +176,20 @@ private final class WritingSurface: PKCanvasView {
     }
 
     @objc private func gestureChanged(_ recognizer: UIGestureRecognizer) {
-        if recognizer.state == .cancelled { penEnded(cancelled: true) }
+        guard recognizer === surface.drawingGestureRecognizer else { return }
+        if recognizer.state == .cancelled || recognizer.state == .failed { gestureCancelled() }
+    }
+
+    func gestureCancelled() {
+        // The tool delegate can run before the recognizer reports cancellation.
+        // Revoke just this unconfirmed end, never an earlier released stroke.
+        if contact {
+            penEnded(cancelled: true)
+        } else if lastEndMayCancel, released > 0 {
+            lastEndMayCancel = false
+            released -= 1
+            reconcile()
+        }
     }
 
     // Confirm only pen appends seen in drawingDidChange. Tool-end and the drawing
@@ -212,11 +246,35 @@ private final class WritingSurface: PKCanvasView {
         guard waiting == nil else { return completion(.failure(.busy)) }
         waiting = (edit, completion)
         if released > 0 {
-            let deadline = DispatchWorkItem { [weak self] in self?.fail() }
+            let deadline = DispatchWorkItem { [weak self] in self?.confirmationExpired() }
             timeout = deadline
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: deadline)
+            // An explicit clear may discard a contact. Other edits require confirmation.
+            let grace: TimeInterval = edit == .clear ? 0.4 : 3
+            DispatchQueue.main.asyncAfter(deadline: .now() + grace, execute: deadline)
         }
         settle()
+    }
+
+    private func confirmationExpired() {
+        guard let request = waiting, released > 0 else { return }
+        timeout = nil
+        // An end without a corresponding change can be a rejected touch. Retire
+        // its input source so a late callback cannot append to a new drawing.
+        surface.delegate = nil
+        surface.drawingGestureRecognizer.removeTarget(self, action: #selector(gestureChanged))
+        surface.removeFromSuperview()
+        surface = WritingSurface()
+        observed = nil
+        released = 0
+        lastEndMayCancel = false
+        installSurface()
+        if request.edit == .clear {
+            settle()
+        } else {
+            waiting = nil
+            notify()
+            request.completion(.failure(.interrupted))
+        }
     }
 
     private func settle() {

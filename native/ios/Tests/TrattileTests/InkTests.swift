@@ -165,6 +165,131 @@ final class InkTests: XCTestCase {
         XCTAssertTrue(editor.state.interrupted)
     }
 
+    @MainActor func testClearAfterUnmatchedToolEndRemainsEditable() async throws {
+        let saved = InkSnapshot(page: page, revision: 1, drawing: PKDrawing(strokes: [line()]))
+        let editor = InkCanvas(initial: saved)
+        let surface = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        let oldDelegate = try XCTUnwrap(surface.delegate)
+        let cleared = expectation(description: "One clear response")
+        editor.penBegan()
+        editor.penEnded(cancelled: false) // No drawing notification after a rejected contact.
+        editor.clear { result in
+            XCTAssertEqual(try? result.get().strokeCount, 0)
+            cleared.fulfill()
+        }
+        await fulfillment(of: [cleared], timeout: 4)
+        XCTAssertFalse(editor.state.interrupted)
+        XCTAssertFalse(editor.state.isSettling)
+        XCTAssertNil(surface.delegate)
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 1) }
+        editor.penBegan()
+        surface.drawing = PKDrawing(strokes: [line(), line(y: 88)])
+        oldDelegate.canvasViewDrawingDidChange?(surface)
+        XCTAssertFalse(editor.state.interrupted)
+        editor.penEnded(cancelled: false)
+        XCTAssertTrue(editor.state.isSettling)
+        editor.drawingChanged(PKDrawing(strokes: [saved.drawing.strokes[0], line(y: 420)]))
+        XCTAssertEqual(editor.committed.strokeCount, 2)
+    }
+
+    @MainActor func testLateCancellationKeepsPriorPressureUpdate() {
+        let editor = InkCanvas(page: page)
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        var count: Int?
+        editor.finish { count = try? $0.get().strokeCount }
+        editor.gestureCancelled()
+        editor.gestureCancelled()
+        XCTAssertNil(count)
+        editor.drawingChanged(PKDrawing(strokes: [line()]))
+        XCTAssertEqual(count, 1)
+        XCTAssertFalse(editor.state.isSettling)
+    }
+
+    @MainActor func testClearPreservesLastConfirmedStrokeForUndo() {
+        let editor = InkCanvas(page: page)
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        var count: Int?
+        editor.clear { count = try? $0.get().strokeCount }
+        XCTAssertNil(count)
+        editor.drawingChanged(PKDrawing(strokes: [line()]))
+        XCTAssertEqual(count, 0)
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 1) }
+        editor.redo { XCTAssertEqual(try? $0.get().strokeCount, 0) }
+    }
+
+    @MainActor func testMissingFinalChangeNeverDeliversAnIncompleteSignature() async {
+        let editor = InkCanvas(initial: InkSnapshot(page: page, revision: 1, drawing: PKDrawing(strokes: [line()])))
+        let response = expectation(description: "Delivery interrupted exactly once")
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        editor.finish { result in
+            if case .failure(.interrupted) = result { response.fulfill() }
+            else { XCTFail("Unconfirmed ink was delivered") }
+        }
+        await fulfillment(of: [response], timeout: 5)
+        XCTAssertFalse(editor.state.interrupted)
+        XCTAssertFalse(editor.state.isSettling)
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+        editor.penBegan()
+        editor.penEnded(cancelled: false)
+        editor.drawingChanged(PKDrawing(strokes: [line(), line(y: 350)]))
+        editor.finish { XCTAssertEqual(try? $0.get().strokeCount, 2) }
+    }
+
+    @MainActor func testPencilShortcutsFollowPreferencesAndVisibleEditor() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
+        let host = UIViewController()
+        window.rootViewController = host
+        let editor = InkCanvas(page: page)
+        host.view.addSubview(editor)
+        editor.frame = host.view.bounds
+        window.isHidden = false
+        defer { window.isHidden = true }
+        var actions: [PencilPalette.Action] = []
+        let palette = PencilPalette(canvas: editor) { actions.append($0) }
+        palette.handle(.ignore, at: nil)
+        if #available(iOS 17.5, *) { palette.handle(.runSystemShortcut, at: nil) }
+        editor.penBegan()
+        palette.handle(.switchEraser, at: nil)
+        editor.penEnded(cancelled: true)
+        editor.isHidden = true
+        palette.handle(.switchEraser, at: nil)
+        editor.isHidden = false
+        host.view.isUserInteractionEnabled = false
+        palette.handle(.switchEraser, at: nil)
+        host.view.isUserInteractionEnabled = true
+        XCTAssertTrue(actions.isEmpty)
+        palette.handle(.switchEraser, at: nil)
+        editor.tool = try InkTool(eraserDiameter: 40)
+        palette.handle(.switchPrevious, at: nil)
+        palette.detach()
+        palette.handle(.switchPrevious, at: nil)
+        XCTAssertEqual(actions, [.eraser, .pen])
+    }
+
+    @MainActor func testContextualPaletteUsesThePencilHoverLocation() throws {
+        guard #available(iOS 17.5, *) else { throw XCTSkip("Squeeze requires iPadOS 17.5") }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
+        let host = UIViewController()
+        window.rootViewController = host
+        let editor = InkCanvas(page: page)
+        host.view.addSubview(editor)
+        editor.frame = host.view.bounds
+        window.isHidden = false
+        let palette = PencilPalette(canvas: editor) { _ in XCTFail("Opening the palette must not edit ink") }
+        defer { palette.detach(); window.isHidden = true }
+        let tip = CGPoint(x: 145, y: 118)
+        palette.handle(.showContextualPalette, at: tip)
+        let popup = try XCTUnwrap(host.presentedViewController?.popoverPresentationController)
+        XCTAssertTrue(popup.sourceView === editor)
+        XCTAssertEqual(popup.sourceRect.origin, tip)
+        XCTAssertEqual(editor.committed.revision, 0)
+    }
+
     @MainActor func testEraserAndCanvasHistory() throws {
         let path = CGMutablePath()
         path.move(to: CGPoint(x: 1455, y: 210))
