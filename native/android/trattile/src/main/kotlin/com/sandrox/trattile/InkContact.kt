@@ -13,6 +13,7 @@ import kotlin.math.PI
 internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix) {
     val pointer = start.getPointerId(0)
     val stroke = InProgressStroke().apply { start(tool.brush()) }
+    val tip = if (tool is InkTool.Pen && tool.kind.shaped) TipPath(tool.kind, tool.width) else null
     private val fromView = Matrix(inverse)
     private val began = start.eventTime
     private val point = FloatArray(2)
@@ -62,6 +63,11 @@ internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix
                         ((axis(MotionEvent.AXIS_ORIENTATION) + PI / 2).mod(2 * PI)).toFloat()
                     } else StrokeInput.NO_ORIENTATION
                 )
+                tip?.let {
+                    val raw = StrokeInput()
+                    batch.populate(batch.size - 1, raw)
+                    it.add(x, y, raw.pressure, raw.tiltRadians, raw.orientationRadians)
+                }
                 lastX = x
                 lastY = y
                 lastEventTime = eventTime

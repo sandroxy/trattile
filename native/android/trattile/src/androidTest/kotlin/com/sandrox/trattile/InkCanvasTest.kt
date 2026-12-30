@@ -244,6 +244,94 @@ class InkCanvasTest {
         expect(InkFailure.INVALID_OUTPUT) { empty.render(100, 100, padding = 50) }
     }
 
+    @Test fun partialEraserPreservesTransparencyAndHistoryAcrossReopen() = editing {
+        val original = complete {
+            editor.tool = InkTool.Pen(28f, kind = InkBrush.MONOLINE)
+            line(100f, 180f, 660f, 180f)
+            editor.finish(it)
+        }
+        val cut = complete {
+            editor.tool = InkTool.Eraser(100f, EraserMode.PARTIAL)
+            line(240f, 110f, 240f, 255f)
+            editor.finish(it)
+        }
+        assertEquals(1, cut.strokeCount)
+        assertEquals(2L, cut.revision)
+        val image = cut.render(960, 540)
+        assertEquals(0, image.getPixel(240, 180))
+        assertTrue(image.getPixel(420, 180) ushr 24 > 0)
+        assertTrue(original.render(960, 540).getPixel(240, 180) ushr 24 > 0)
+        val restored = InkSnapshot.restore(page, cut.draft())
+        assertTrue(image.sameAs(restored.render(960, 540)))
+        val miss = complete {
+            editor.tool = InkTool.Eraser(20f)
+            line(240f, 160f, 240f, 200f)
+            editor.finish(it)
+        }
+        assertSame(cut, miss)
+        assertTrue(complete(editor::undo).render(960, 540).sameAs(original.render(960, 540)))
+        assertTrue(complete(editor::redo).render(960, 540).sameAs(image))
+        val shortened = complete {
+            editor.tool = InkTool.Eraser(90f, EraserMode.PARTIAL)
+            line(60f, 180f, 300f, 180f)
+            editor.finish(it)
+        }
+        assertTrue(shortened.inkBounds!!.left > 600f)
+        assertTrue(shortened.render(600, 240, InkCrop.INK).sameAs(
+            InkSnapshot.restore(page, shortened.draft()).render(600, 240, InkCrop.INK)))
+        val empty = complete {
+            line(80f, 180f, 740f, 180f)
+            editor.finish(it)
+        }
+        assertNull(empty.inkBounds)
+        assertEquals(0, empty.strokeCount)
+    }
+
+    @Test fun brushFamiliesAndSharedSweepRoundTrip() = editing {
+        val output = complete {
+            InkBrush.entries.forEachIndexed { i, kind ->
+                editor.tool = InkTool.Pen(30f, 0x992076bb.toInt(), kind)
+                val y = 60f + i * 80f
+                line(70f, y, 655f, y)
+            }
+            editor.tool = InkTool.Eraser(75f, EraserMode.PARTIAL)
+            line(200f, 10f, 200f, 510f)
+            editor.finish(it)
+        }
+        assertEquals(InkBrush.entries.size + 1L, output.revision)
+        val restored = InkSnapshot.restore(page, output.draft())
+        assertEquals(InkBrush.entries.toList(), restored.strokes.map { it.kind })
+        assertTrue(output.render(960, 540).sameAs(restored.render(960, 540)))
+        assertTrue(complete(editor::undo).strokes.all { it.cuts.isEmpty() })
+    }
+
+    @Test fun firstFormatPenDraftStillOpens() {
+        val bytes = java.io.ByteArrayOutputStream()
+        with(java.io.DataOutputStream(bytes)) {
+            writeInt(0x54524101)
+            writeUTF(page.id)
+            writeUTF(page.contentRevision)
+            writeInt(page.width)
+            writeInt(page.height)
+            writeInt(1)
+            writeInt(0xff002277.toInt())
+            writeFloat(20f)
+            writeByte(2)
+            writeInt(2)
+            repeat(2) {
+                writeFloat(100f + it * 300f)
+                writeFloat(200f)
+                writeLong(it * 60L)
+                writeFloat(0f)
+                repeat(3) { writeFloat(-1f) }
+            }
+            writeInt(java.util.zip.CRC32().apply { update(bytes.toByteArray()) }.value.toInt())
+        }
+        val loaded = InkSnapshot.restore(page, bytes.toByteArray())
+        assertEquals(InkBrush.PEN, loaded.strokes.single().kind)
+        assertTrue(loaded.render(960, 540).getPixel(110, 100) ushr 24 > 0)
+    }
+
     private fun expect(reason: InkFailure, block: () -> Unit) {
         val error = assertThrows(InkException::class.java, block)
         assertEquals(reason, error.reason)

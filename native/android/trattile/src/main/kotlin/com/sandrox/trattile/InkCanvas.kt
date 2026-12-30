@@ -10,8 +10,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.annotation.MainThread
-import androidx.ink.geometry.AffineTransform
-import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 
 /** Single-writer, transparent aspect-fit editor. Use one canvas per editing session on the main thread. */
@@ -26,6 +24,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     private val inverse = Matrix()
     private val visiblePage = RectF()
     private val renderer = CanvasStrokeRenderer.create()
+    private val tipPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private var contact: InkContact? = null
     private var interrupted = false
 
@@ -39,7 +38,9 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
             val checkpoint = canvas.save()
             canvas.concat(transform)
             canvas.clipRect(committed.pageRect())
-            renderer.draw(canvas, input.stroke, transform)
+            if (input.tip != null) canvas.drawPath(input.tip.path, tipPaint.apply {
+                color = (input.tool as InkTool.Pen).argb
+            }) else renderer.draw(canvas, input.stroke, transform)
             canvas.restoreToCount(checkpoint)
         }
     }
@@ -108,11 +109,16 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         if (release) {
             val stroke = input.stroke.toImmutable()
             contact = null
-            when (input.tool) {
-                is InkTool.Pen -> history.replace(committed.strokes + stroke)
-                is InkTool.Eraser -> history.replace(committed.strokes.filterNot {
-                    stroke.shape.intersects(it.shape, AffineTransform.IDENTITY, AffineTransform.IDENTITY)
-                })
+            try {
+                when (val current = input.tool) {
+                    is InkTool.Pen -> history.replace(committed.strokes + InkMark(stroke, current.kind))
+                    is InkTool.Eraser -> {
+                        val sweep = Sweep.outline(stroke.shape)
+                        history.replace(committed.strokes.mapNotNull { it.erase(sweep, current.mode) })
+                    }
+                }
+            } catch (_: InkException) {
+                interrupted = true
             }
             dry.invalidate()
         }

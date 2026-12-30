@@ -77,6 +77,10 @@ The app implements error presentation and acceptance functions. Pass a restored 
 
 On iOS, tap the current tool for a pen, whole-stroke eraser, undo and redo. On supported iPads, squeeze and double-tap follow the system preferences. With the contextual palette selected, squeezing Apple Pencil Pro opens these controls near the tip on iPadOS 17.5 or later. The eraser and previous-tool preferences toggle between pen and eraser. The palette leaves colors, ink attributes and system shortcuts untouched. For a custom editor retain a `PencilPalette(canvas:onAction:)`, route actions to your existing tool and history commands, and call `detach()` before replacing the palette.
 
+## Android brushes and erasers
+
+Set `InkTool.Pen(width = 12f, argb = 0xff183458.toInt(), kind = InkBrush.NIB)` to switch brushes. Choose a pressure pen, monoline, highlighter, dashed line, broad nib or shading brush. The high byte controls opacity. Shading responds to available tilt, orientation and pressure axes. Select `InkTool.Eraser(60f, EraserMode.PARTIAL)` to remove part of a mark. The default is `STROKE`. Editable drafts retain hidden paths. Never use erasing to redact a draft.
+
 ## Editing and delivery
 
 - Bind one page to each editor. Dimensions and brush widths use logical page units. The canvas centers and fits the content. Transform the background and canvas together when zooming, moving or rotating. Change the content revision when replacing the background.

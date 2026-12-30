@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
-import androidx.ink.strokes.Stroke
 import java.io.ByteArrayOutputStream
 
 enum class InkCrop { PAGE, INK }
@@ -14,7 +13,7 @@ enum class InkCrop { PAGE, INK }
 class InkSnapshot internal constructor(
     val page: InkPage,
     val revision: Long,
-    internal val strokes: List<Stroke>
+    internal val strokes: List<InkMark>
 ) {
     constructor(page: InkPage) : this(page, 0, emptyList())
 
@@ -24,9 +23,7 @@ class InkSnapshot internal constructor(
     val inkBounds: RectF?
         get() {
             val bounds = RectF()
-            strokes.forEach { stroke ->
-                stroke.shape.computeBoundingBox()?.let { bounds.union(it.xMin, it.yMin, it.xMax, it.yMax) }
-            }
+            strokes.forEach { bounds.union(it.bounds) }
             return bounds.takeIf { it.intersect(pageRect()) }
         }
 
@@ -71,7 +68,7 @@ class InkSnapshot internal constructor(
         val checkpoint = canvas.save()
         canvas.concat(transform)
         canvas.clipRect(pageRect())
-        for (stroke in strokes) renderer.draw(canvas, stroke, transform)
+        for (stroke in strokes) stroke.draw(canvas, renderer, transform)
         canvas.restoreToCount(checkpoint)
     }
 

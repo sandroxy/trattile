@@ -2,7 +2,7 @@ package com.sandrox.trattile
 
 import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
-import androidx.ink.strokes.Stroke
+import androidx.ink.brush.SelfOverlap
 
 /** Stable content identity and logical units. Change the revision when replacing the background. */
 data class InkPage(val id: String, val contentRevision: String, val width: Int, val height: Int) {
@@ -12,22 +12,40 @@ data class InkPage(val id: String, val contentRevision: String, val width: Int, 
     }
 }
 
-/** Widths are measured in page units. The eraser removes whole intersected strokes. */
-sealed class InkTool {
-    data class Pen(val width: Float = 6f, val argb: Int = 0xff182338.toInt()) : InkTool() {
-        init {
-            require(width in 0.5f..256f && argb ushr 24 != 0)
-        }
+/** Stable draft identifiers. These do not depend on enum order. */
+enum class InkBrush(internal val code: Int) {
+    PEN(0), MONOLINE(1), HIGHLIGHTER(2), DASHED(3), NIB(4), SHADING(5);
+
+    internal fun family() = when (this) {
+        PEN -> StockBrushes.pressurePen(StockBrushes.PressurePenVersion.V1)
+        MONOLINE, NIB, SHADING -> StockBrushes.marker(StockBrushes.MarkerVersion.V1)
+        HIGHLIGHTER -> StockBrushes.highlighter(SelfOverlap.DISCARD, StockBrushes.HighlighterVersion.V1)
+        DASHED -> StockBrushes.dashedLine(StockBrushes.DashedLineVersion.V1)
     }
 
-    data class Eraser(val diameter: Float = 36f) : InkTool() {
+    internal val shaped get() = this == NIB || this == SHADING
+}
+
+enum class EraserMode { STROKE, PARTIAL }
+
+/** Widths are measured in page units. */
+sealed class InkTool {
+    data class Pen @JvmOverloads constructor(
+        val width: Float = 6f,
+        val argb: Int = 0xff182338.toInt(),
+        val kind: InkBrush = InkBrush.PEN
+    ) : InkTool() {
+        init { require(width in 0.5f..256f && argb ushr 24 != 0) }
+    }
+
+    data class Eraser @JvmOverloads constructor(
+        val diameter: Float = 36f, val mode: EraserMode = EraserMode.STROKE
+    ) : InkTool() {
         init { require(diameter in 0.5f..256f) }
     }
 
     internal fun brush(): Brush = when (this) {
-        is Pen -> Brush.createWithColorIntArgb(
-            StockBrushes.pressurePen(StockBrushes.PressurePenVersion.V1), argb, width, 0.1f
-        )
+        is Pen -> Brush.createWithColorIntArgb(kind.family(), argb, width, 0.1f)
         is Eraser -> Brush.createWithColorIntArgb(
             StockBrushes.marker(StockBrushes.MarkerVersion.V1), 0x40788099, diameter, 0.1f
         )
@@ -52,12 +70,12 @@ data class InkState(
 internal class InkHistory(initial: InkSnapshot) {
     var snapshot = initial
         private set
-    private val past = ArrayDeque<List<Stroke>>()
-    private val future = ArrayDeque<List<Stroke>>()
+    private val past = ArrayDeque<List<InkMark>>()
+    private val future = ArrayDeque<List<InkMark>>()
     val canUndo get() = past.isNotEmpty()
     val canRedo get() = future.isNotEmpty()
 
-    fun replace(next: List<Stroke>) {
+    fun replace(next: List<InkMark>) {
         if (next == snapshot.strokes) return
         if (past.size == 64) past.removeFirst()
         past.addLast(snapshot.strokes)
@@ -68,13 +86,13 @@ internal class InkHistory(initial: InkSnapshot) {
     fun undo() = transfer(past, future)
     fun redo() = transfer(future, past)
 
-    private fun transfer(from: ArrayDeque<List<Stroke>>, to: ArrayDeque<List<Stroke>>) {
+    private fun transfer(from: ArrayDeque<List<InkMark>>, to: ArrayDeque<List<InkMark>>) {
         if (from.isEmpty()) return
         to.addLast(snapshot.strokes)
         move(from.removeLast())
     }
 
-    private fun move(next: List<Stroke>) {
+    private fun move(next: List<InkMark>) {
         snapshot = InkSnapshot(snapshot.page, snapshot.revision + 1, next)
     }
 }
