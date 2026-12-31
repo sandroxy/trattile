@@ -540,40 +540,65 @@ class InkCanvasTest {
         assertEquals(0, complete(editor::undo).strokeCount)
     }
 
+    @androidx.annotation.RequiresApi(29)
+    private fun checkWindow(inspect: (Bitmap) -> Unit) {
+        val frame = CountDownLatch(1)
+        ui {
+            assertTrue(editor.isHardwareAccelerated)
+            root.setBackgroundColor(Color.WHITE)
+            editor.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
+            editor.invalidate()
+        }
+        assertTrue("No committed frame", frame.await(5, TimeUnit.SECONDS))
+        val copied = CountDownLatch(1)
+        val image = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
+        var status = -1
+        ui {
+            val origin = IntArray(2)
+            editor.getLocationInWindow(origin)
+            val source = Rect(0, 0, 960, 540).apply { offset(origin[0], origin[1]) }
+            PixelCopy.request((editor.context as Activity).window, source, image, {
+                status = it
+                copied.countDown()
+            }, Handler(Looper.getMainLooper()))
+        }
+        assertTrue("No window pixels", copied.await(5, TimeUnit.SECONDS))
+        assertEquals(PixelCopy.SUCCESS, status)
+        try { inspect(image) } finally { image.recycle() }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun hardwareShadingCutPreservesTheUnderlyingStrokeAfterReopening() = editing {
+        val mark = shadingLoop(29, 450, 525f)
+        val cut = mark.erase(eraserTap(840f, 377f), EraserMode.PARTIAL)!!
+        val dot = androidx.ink.strokes.MutableStrokeInputBatch().apply {
+            add(androidx.ink.brush.InputToolType.STYLUS, 840f, 377f, 0L)
+        }
+        val pen = InkTool.Pen(28f, Color.GREEN, InkBrush.MONOLINE)
+        val bottom = InkMark(androidx.ink.strokes.Stroke(pen.brush(), dot), pen.kind)
+        val reopened = InkSnapshot.restore(page, InkSnapshot(page, 2, listOf(bottom, cut)).draft())
+        ui {
+            root.removeView(editor)
+            editor = InkCanvas(root.context, reopened)
+            root.addView(editor, 960, 540)
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        checkWindow { image ->
+            val under = image.getPixel(420, 188)
+            assertTrue(Color.green(under) > 240 && Color.red(under) < 15 && Color.blue(under) < 15)
+            assertEquals(Color.WHITE, image.getPixel(432, 190))
+            assertTrue((255..270).any { Color.red(image.getPixel(230, it)) < 180 })
+        }
+    }
+
     // A Bitmap-backed Canvas alone cannot detect GPU artifacts in the displayed stroke.
     @SdkSuppress(minSdkVersion = 29)
     @Test fun hardwareCanvasKeepsTheSpaceBelowACurveClearAfterLiftAndReopen() = editing {
-        fun checkFrame() {
-            val frame = CountDownLatch(1)
-            ui {
-                assertTrue(editor.isHardwareAccelerated)
-                root.setBackgroundColor(Color.WHITE)
-                editor.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
-                editor.invalidate()
-            }
-            assertTrue("No committed frame", frame.await(5, TimeUnit.SECONDS))
-            val copied = CountDownLatch(1)
-            val image = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
-            var status = -1
-            ui {
-                val origin = IntArray(2)
-                editor.getLocationInWindow(origin)
-                val source = Rect(0, 0, 960, 540).apply { offset(origin[0], origin[1]) }
-                PixelCopy.request((editor.context as Activity).window, source, image, {
-                    status = it
-                    copied.countDown()
-                }, Handler(Looper.getMainLooper()))
-            }
-            assertTrue("No window pixels", copied.await(5, TimeUnit.SECONDS))
-            assertEquals(PixelCopy.SUCCESS, status)
-            try {
-                // At the middle of the stroke the crest is near y=90. No stroke crosses y=220.
-                for (x in 410..550 step 2) {
-                    assertTrue("Missing curve at x=$x", (70..150).any { Color.red(image.getPixel(x, it)) < 128 })
-                    assertFalse("Spurious vertical ink at x=$x", (220..440).any { Color.red(image.getPixel(x, it)) < 128 })
-                }
-            } finally {
-                image.recycle()
+        fun checkFrame() = checkWindow { image ->
+            // At the middle of the stroke the crest is near y=90. No stroke crosses y=220.
+            for (x in 410..550 step 2) {
+                assertTrue("Missing curve at x=$x", (70..150).any { Color.red(image.getPixel(x, it)) < 128 })
+                assertFalse("Spurious vertical ink at x=$x", (220..440).any { Color.red(image.getPixel(x, it)) < 128 })
             }
         }
         val saved = complete { done ->
