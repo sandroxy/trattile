@@ -58,22 +58,24 @@ internal class InkMark(
     val x: Float = 0f,
     val y: Float = 0f,
     val cuts: List<Cut> = emptyList(),
-    private val remaining: Path? = null
+    private val remaining: Path? = null,
+    val pressureTip: Boolean = false
 ) {
+    private val shaped = kind.shaped || pressureTip
     val inputs get() = stroke.inputs
     val brush get() = stroke.brush
     private val shape by lazy {
-        remaining ?: if (kind.shaped) TipPath.outline(stroke, kind) else Sweep.outline(stroke.shape).path
+        remaining ?: if (shaped) TipPath.outline(stroke, kind) else Sweep.outline(stroke.shape).path
     }
     // Only build the compact boundary on the first edit. Keep pen-up and rendering cheap.
     private val editable by lazy {
-        if (kind.shaped && remaining == null) TipPath.editOutline(stroke, kind) else shape
+        if (shaped && remaining == null) TipPath.editOutline(stroke, kind) else shape
     }
-    val bounds = (if (kind.shaped) shape.bounds() else remaining?.bounds() ?: stroke.shape.computeBoundingBox()?.let {
+    val bounds = (if (shaped) shape.bounds() else remaining?.bounds() ?: stroke.shape.computeBoundingBox()?.let {
         RectF(it.xMin, it.yMin, it.xMax, it.yMax)
     } ?: RectF()).apply { offset(x, y) }
 
-    fun moved(dx: Float, dy: Float) = InkMark(stroke, kind, x + dx, y + dy, cuts, remaining)
+    fun moved(dx: Float, dy: Float) = InkMark(stroke, kind, x + dx, y + dy, cuts, remaining, pressureTip)
 
     private fun overlaps(path: Path): Boolean {
         val intersection = Path()
@@ -96,7 +98,7 @@ internal class InkMark(
         val next = Path()
         if (!next.op(editable, path, Path.Op.DIFFERENCE)) throw PathFailure(Path.Op.DIFFERENCE)
         if (next.isEmpty || next.bounds().isEmpty) return null
-        return InkMark(stroke, kind, x, y, cuts + cut, next)
+        return InkMark(stroke, kind, x, y, cuts + cut, next, pressureTip)
     }
 
     // Packed stroke meshes can produce long spikes on hardware canvases after pen-up.

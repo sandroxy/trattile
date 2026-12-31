@@ -857,6 +857,80 @@ class InkCanvasTest {
         }
     }
 
+    @Test fun stylusPressureChangesWidthEvenBelowTheStockBrushThreshold() {
+        val stylus = android.view.InputDevice.SOURCE_STYLUS
+        val touch = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        assertTrue(penAxisSource(stylus, stylus or touch))
+        assertTrue(penAxisSource(stylus or touch, stylus))
+        assertFalse(penAxisSource(stylus, touch))
+        assertFalse(penAxisSource(stylus, android.view.InputDevice.SOURCE_MOUSE))
+
+        fun trace(brush: InkBrush, advertised: Boolean): InkMark {
+            val tool = InkTool.Pen(9f, kind = brush)
+            val properties = MotionEvent.PointerProperties().apply {
+                id = 1
+                toolType = MotionEvent.TOOL_TYPE_STYLUS
+            }
+            lateinit var contact: InkContact
+            for (i in 0..90) {
+                val point = MotionEvent.PointerCoords().apply {
+                    x = 50f + i * 6f
+                    y = 120f
+                    pressure = when (i) {
+                        in 0..29, 90 -> 0f
+                        in 30..59 -> 0.35f
+                        else -> 0.75f
+                    }
+                }
+                val action = when (i) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    90 -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                val event = MotionEvent.obtain(0, i * 4L, action, 1, arrayOf(properties), arrayOf(point),
+                    0, 0, 1f, 1f, 0, 0, stylus, 0)
+                try {
+                    if (i == 0) contact = InkContact(event, tool, Matrix(), null) {
+                        advertised && it == MotionEvent.AXIS_PRESSURE
+                    }
+                    assertTrue(contact.append(event, 0, i == 90))
+                } finally { event.recycle() }
+            }
+            val mark = InkMark(contact.stroke.toImmutable(), brush, pressureTip = contact.pressureTip)
+            if (contact.pressureTip) {
+                val preview = Bitmap.createBitmap(640, 240, Bitmap.Config.ARGB_8888)
+                Canvas(preview).drawPath(contact.tip!!.path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                    .apply { color = tool.argb })
+                val final = InkSnapshot(InkPage("pressure", "a", 640, 240), 1, listOf(mark))
+                assertTrue(preview.sameAs(final.render(640, 240)))
+            }
+            return mark
+        }
+        val surface = InkPage("pressure", "a", 640, 240)
+        fun widths(mark: InkMark): List<Float> {
+            val before = InkSnapshot(surface, 1, listOf(mark))
+            val image = before.render(640, 240)
+            val restored = InkSnapshot.restore(surface, before.draft())
+            assertTrue(image.sameAs(restored.render(640, 240)))
+            return listOf(140, 310, 490).map { x ->
+                (80..160).sumOf { y -> image.getPixel(x, y) ushr 24 } / 255f
+            }
+        }
+        val pen = trace(InkBrush.PEN, true)
+        val (light, medium, heavy) = widths(pen)
+        assertTrue(light > 0f && medium > light + 1f && heavy > medium + 1f)
+        for (control in listOf(trace(InkBrush.PEN, false), trace(InkBrush.MONOLINE, true),
+            InkMark(pen.stroke, InkBrush.PEN))) {
+            assertFalse(control.pressureTip)
+            assertTrue(widths(control).all { abs(it - 9f) < 0.5f })
+        }
+        val sweep = Sweep(listOf(floatArrayOf(295f, 80f, 325f, 80f, 325f, 160f, 295f, 160f)))
+        val cut = pen.erase(sweep, EraserMode.PARTIAL)!!.moved(0f, 8f)
+        val after = widths(cut)
+        assertEquals(0f, after[1])
+        assertEquals(heavy, after[2], 0.3f)
+    }
+
     @Test fun brushFamiliesAndSharedSweepRoundTrip() = editing {
         val output = complete {
             InkBrush.entries.forEachIndexed { i, kind ->

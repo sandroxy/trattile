@@ -1,6 +1,7 @@
 package com.sandrox.trattile
 
 import android.graphics.Matrix
+import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.ImmutableStrokeInputBatch
@@ -9,14 +10,28 @@ import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.StrokeInput
 import kotlin.math.PI
 
+// Some drivers use a combined touch/stylus device range but individual event sources.
+// Only widen the match for a range explicitly advertising a pen, never a finger-only axis.
+internal fun penAxisSource(event: Int, range: Int): Boolean {
+    if (event == range) return true
+    val pen = InputDevice.SOURCE_STYLUS
+    val touch = InputDevice.SOURCE_TOUCHSCREEN
+    val combined = pen or touch
+    return (range == combined && (event == pen || event == touch)) || (range == pen && event == combined)
+}
+
 /** One captured pointer and transform. Feed batched historical samples before the current sample. */
-internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix, val guided: GuideContact?) {
+internal class InkContact(
+    start: MotionEvent, val tool: InkTool, inverse: Matrix, val guided: GuideContact?,
+    reports: (Int) -> Boolean = { axis ->
+        start.device?.motionRanges?.any { it.axis == axis && penAxisSource(start.source, it.source) } == true
+    }
+) {
     val pointer = start.getPointerId(start.actionIndex)
     val stroke = InProgressStroke().apply { start(tool.brush()) }
     val partial = if (tool is InkTool.Eraser && tool.mode == EraserMode.PARTIAL) android.graphics.Path() else null
     val endX get() = lastX
     val endY get() = lastY
-    val tip = if (tool is InkTool.Pen && tool.kind.shaped) TipPath(tool.kind, tool.width) else null
     private val fromView = Matrix(inverse)
     private val began = start.eventTime
     private val point = FloatArray(2)
@@ -28,18 +43,17 @@ internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix
     }
     val stylus = type == InputToolType.STYLUS
     private val raw = StrokeInput()
-    private val device = start.device
-    private val source = start.source
-    private val pressure = reports(MotionEvent.AXIS_PRESSURE)
-    private val tilt = reports(MotionEvent.AXIS_TILT)
-    private val orientation = reports(MotionEvent.AXIS_ORIENTATION)
+    // The eraser has fixed diameter and guides use constructed geometry.
+    private val pen = (tool as? InkTool.Pen)?.takeIf { stylus && guided == null }
+    val pressure = pen != null && reports(MotionEvent.AXIS_PRESSURE)
+    private val tilt = pen != null && reports(MotionEvent.AXIS_TILT)
+    private val orientation = pen != null && reports(MotionEvent.AXIS_ORIENTATION)
+    val pressureTip = pressure && pen?.kind == InkBrush.PEN
+    val tip = if (tool is InkTool.Pen && (tool.kind.shaped || pressureTip)) TipPath(tool.kind, tool.width) else null
     private var lastEventTime = -1L
     private var lastTime = -1L
     private var lastX = Float.NaN
     private var lastY = Float.NaN
-
-    // The eraser is a fixed-diameter sweep. Do not feed unrelated pen axes into its batch.
-    private fun reports(axis: Int) = tool is InkTool.Pen && stylus && device?.getMotionRange(axis, source) != null
 
     fun append(event: MotionEvent, index: Int, finish: Boolean): Boolean {
         batch.clear()

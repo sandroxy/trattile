@@ -20,7 +20,11 @@ internal class TipPath(private val kind: InkBrush, private val width: Float) {
         val force = if (pressure >= 0) 0.48f + pressure * 0.84f else 1f
         val radius = width * force * 0.5f
         val major = if (side) radius * (1f + 2.2f * sin(tilt.coerceAtLeast(0f))) else radius
-        val minor = radius * if (side) 0.65f else 0.36f
+        val minor = when (kind) {
+            InkBrush.PEN -> radius
+            InkBrush.SHADING -> radius * 0.65f
+            else -> radius * 0.36f
+        }
         val c = cos(angle)
         val s = sin(angle)
         for (i in current.indices step 2) {

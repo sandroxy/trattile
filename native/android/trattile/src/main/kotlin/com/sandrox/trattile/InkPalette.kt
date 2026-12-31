@@ -371,7 +371,7 @@ class InkPalette @JvmOverloads constructor(
             }
             val scale = 320f / editor.committed.page.width
             val size = (pen.width * scale).coerceIn(0.75f, 34f)
-            mark = InkMark(Stroke(pen.copy(width = size).brush(), batch), pen.kind)
+            mark = InkMark(Stroke(pen.copy(width = size).brush(), batch), pen.kind, pressureTip = pen.kind == InkBrush.PEN)
             invalidate()
         }
         override fun onDraw(canvas: Canvas) {

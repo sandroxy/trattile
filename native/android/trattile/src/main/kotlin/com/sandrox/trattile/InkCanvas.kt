@@ -123,6 +123,8 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
             field = value
             if (value && contact?.stylus == false) cancelInput()
         }
+    /** True during a freehand contact with a reported stylus pressure axis. */
+    val hasActivePressureAxis: Boolean get() = contact?.pressure == true
     internal val acceptsTools get() = !interrupted && contact == null && preview == null
     var onStateChange: ((InkState) -> Unit)? = null
 
@@ -295,7 +297,7 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     private fun applyStroke(input: InkContact) {
         val stroke = input.stroke.toImmutable()
         when (val current = input.tool) {
-            is InkTool.Pen -> history.replace(committed.strokes + InkMark(stroke, current.kind))
+            is InkTool.Pen -> history.replace(committed.strokes + InkMark(stroke, current.kind, pressureTip = input.pressureTip))
             is InkTool.Eraser -> {
                 val sweep = Sweep.outline(stroke.shape)
                 history.replace(committed.strokes.mapNotNull { it.erase(sweep, current.mode) })
