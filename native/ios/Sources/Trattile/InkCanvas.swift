@@ -11,7 +11,30 @@ private final class HistoryBridge: UndoManager {
     override func redo() { if canRedo { forward?() } }
 }
 
+/// Track the contact through UIKit cancellation, without competing for the drawing gesture.
+final class DrawingContact: UIGestureRecognizer {
+    private weak var direct: UITouch?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        observe(touches)
+        state = .failed
+    }
+
+    func observe(_ touches: Set<UITouch>) {
+        // Pencil arrival can precede the tool-end callback for a rejected palm.
+        // Keep the original direct contact until that callback consumes it.
+        guard let touch = touches.first(where: { $0.type == .direct && $0.phase == .began }) else { return }
+        direct = touches.count == 1 ? touch : nil
+    }
+
+    func consumeCancellation() -> Bool {
+        defer { direct = nil }
+        return direct?.phase == .cancelled
+    }
+}
+
 private final class WritingSurface: PKCanvasView {
+    let inputContact = DrawingContact(target: nil, action: nil)
     let bridge = HistoryBridge()
     override var undoManager: UndoManager? { bridge }
 }
@@ -25,9 +48,9 @@ private final class WritingSurface: PKCanvasView {
     }
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        guard editor?.owns(canvasView) == true else { return }
-        let state = canvasView.drawingGestureRecognizer.state
-        editor?.penEnded(cancelled: state == .cancelled || state == .failed)
+        guard let surface = canvasView as? WritingSurface, editor?.owns(surface) == true else { return }
+        editor?.penEnded(surface.drawingGestureRecognizer.state,
+                         directTouchCancelled: surface.inputContact.consumeCancellation())
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
@@ -129,6 +152,10 @@ private final class WritingSurface: PKCanvasView {
     fileprivate func owns(_ view: PKCanvasView) -> Bool { view === surface }
 
     private func installSurface() {
+        surface.inputContact.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        surface.inputContact.delaysTouchesEnded = false
+        surface.inputContact.cancelsTouchesInView = false
+        surface.addGestureRecognizer(surface.inputContact)
         surface.bridge.disableUndoRegistration()
         surface.bridge.backward = { [weak self] in self?.undo { _ in } }
         surface.bridge.forward = { [weak self] in self?.redo { _ in } }
@@ -263,8 +290,13 @@ private final class WritingSurface: PKCanvasView {
         notify()
     }
 
-    func penEnded(cancelled: Bool) {
+    func penEnded(_ state: UIGestureRecognizer.State, directTouchCancelled: Bool = false) {
         guard contact else { return }
+        // A rejected palm can end tool use while drawing is still .possible.
+        // Neither that state alone nor an unchanged canvas proves cancellation.
+        let rejected = state == .possible && directTouchCancelled && !editingExisting
+            && observed == nil && surface.drawing.strokes.count == committed.strokeCount
+        let cancelled = state == .cancelled || state == .failed || rejected
         contact = false
         if editingExisting {
             // Native erasers and selections may change an existing stroke without appending one.
@@ -329,7 +361,7 @@ private final class WritingSurface: PKCanvasView {
         // The tool delegate can run before the recognizer reports cancellation.
         // Revoke just this unconfirmed end, never an earlier released stroke.
         if contact {
-            penEnded(cancelled: true)
+            penEnded(.cancelled)
         } else if lastEndMayCancel, released > 0 {
             lastEndMayCancel = false
             released -= 1
@@ -390,7 +422,7 @@ private final class WritingSurface: PKCanvasView {
         cancelling = true
         surface.drawingGestureRecognizer.isEnabled = false
         surface.drawingGestureRecognizer.isEnabled = true
-        penEnded(cancelled: true)
+        penEnded(.cancelled)
         cancelling = false
     }
 

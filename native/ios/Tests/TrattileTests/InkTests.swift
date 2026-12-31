@@ -414,9 +414,9 @@ final class InkTests: XCTestCase {
         editor.finish { result in
             guard case .failure(.activeInput) = result else { return XCTFail("Active contact was delivered") }
         }
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertTrue(editor.state.isSettling)
         var results: [Int] = []
         editor.finish { results.append((try? $0.get().strokeCount) ?? -1) }
@@ -449,7 +449,7 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(editor.committed.strokeCount, 0)
         editor.penBegan()
         editor.drawingChanged(drawing)
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertEqual(editor.committed.strokeCount, 1)
         XCTAssertEqual(editor.committed.revision, 1)
     }
@@ -458,14 +458,14 @@ final class InkTests: XCTestCase {
         let editor = InkCanvas(page: page)
         for _ in 0..<2 {
             editor.penBegan()
-            editor.penEnded(cancelled: false)
+            editor.penEnded(.ended)
         }
         editor.drawingChanged(PKDrawing(strokes: [line(), line(y: 140)]))
         XCTAssertEqual(editor.committed.revision, 2)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 240))
         window.addSubview(editor)
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         var interruptions = 0
         editor.finish { response in
             if case .failure(.interrupted) = response { interruptions += 1 }
@@ -491,7 +491,7 @@ final class InkTests: XCTestCase {
         window.addSubview(editor)
         for i in 1...2 {
             editor.penBegan()
-            editor.penEnded(cancelled: false)
+            editor.penEnded(.ended)
             editor.drawingChanged(PKDrawing(strokes: Array([line(), line(y: 140)].prefix(i))))
         }
         editor.undo { _ in }
@@ -516,7 +516,7 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(editor.committed.strokeCount, 1)
         editor.redo { XCTAssertEqual(try? $0.get().strokeCount, 2) }
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         editor.drawingChanged(PKDrawing(strokes: [line(), line(), line()]))
         XCTAssertEqual(editor.committed.strokeCount, 3)
     }
@@ -543,6 +543,127 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(pad.canvas.committed.revision, 1)
     }
 
+    /// Only the contact observer reads these objects. Never inject events into UIKit.
+    private final class TestContact: UITouch {
+        var source: UITouch.TouchType = .direct
+        var current: UITouch.Phase = .began
+        override var type: UITouch.TouchType { source }
+        override var phase: UITouch.Phase { current }
+    }
+
+    @MainActor func testPencilArrivalDoesNotHidePendingDirectCancellation() throws {
+        let editor = InkCanvas(page: page)
+        let view = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        let observer = try XCTUnwrap(view.gestureRecognizers?.compactMap { $0 as? DrawingContact }.first)
+        XCTAssertEqual(observer.allowedTouchTypes, [NSNumber(value: UITouch.TouchType.direct.rawValue)])
+        XCTAssertFalse(observer.cancelsTouchesInView)
+        XCTAssertFalse(observer.delaysTouchesBegan || observer.delaysTouchesEnded)
+        let finger = TestContact()
+        let pencil = TestContact()
+        pencil.source = .pencil
+        observer.observe([finger])
+        editor.penBegan()
+        pencil.current = .regionEntered
+        observer.observe([pencil])
+        finger.current = .cancelled
+        pencil.current = .began
+        observer.observe([pencil])
+        editor.penEnded(.possible, directTouchCancelled: observer.consumeCancellation())
+        XCTAssertFalse(editor.state.isSettling)
+        XCTAssertFalse(editor.state.canUndo)
+
+        // The cancellation applied to the preceding contact exactly once.
+        editor.penBegan()
+        editor.penEnded(.possible, directTouchCancelled: observer.consumeCancellation())
+        XCTAssertTrue(editor.state.isSettling)
+        editor.drawingChanged(PKDrawing(strokes: [line()]))
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+        XCTAssertFalse(editor.state.isSettling)
+    }
+
+    @MainActor func testContactObserverIgnoresLiftAndAmbiguousTouches() {
+        let observer = DrawingContact(target: nil, action: nil)
+        let finger = TestContact()
+        observer.observe([finger])
+        finger.current = .ended
+        XCTAssertFalse(observer.consumeCancellation())
+
+        finger.current = .began
+        let second = TestContact()
+        observer.observe([finger, second])
+        finger.current = .cancelled
+        second.current = .cancelled
+        XCTAssertFalse(observer.consumeCancellation())
+    }
+
+    @MainActor func testSignatureIgnoresCancelledPalmBeforeFourPencilStrokes() throws {
+        let pad = SignaturePad(page: page)
+        let editor = pad.canvas
+        let done = try XCTUnwrap(pad.subviews.flatMap { $0.subviews }
+            .first { $0.accessibilityIdentifier == "trattile.done" } as? UIButton)
+        var deliveries: [Int] = []
+        pad.onFinish = { deliveries.append((try? $0.get().strokeCount) ?? -1) }
+
+        editor.penBegan()
+        editor.penEnded(.possible, directTouchCancelled: true)
+        XCTAssertFalse(editor.state.isSettling)
+        XCTAssertFalse(done.isEnabled)
+        XCTAssertFalse(editor.state.canUndo)
+        var strokes: [PKStroke] = []
+        for i in 0..<4 {
+            editor.penBegan()
+            editor.penEnded(.ended)
+            strokes.append(line(y: CGFloat(100 + i * 100)))
+            editor.drawingChanged(PKDrawing(strokes: strokes))
+        }
+        XCTAssertTrue(done.isEnabled)
+        let action = try XCTUnwrap(done.actions(forTarget: pad, forControlEvent: .touchUpInside)?.first)
+        _ = pad.perform(NSSelectorFromString(action))
+        XCTAssertEqual(deliveries, [4])
+        XCTAssertEqual(editor.committed.revision, 4)
+        XCTAssertNil(editor.lastInputIssue)
+        XCTAssertFalse(editor.state.isSettling)
+    }
+
+    @MainActor func testCancelledPalmKeepsPriorPressureAndHistory() {
+        let editor = InkCanvas(page: page)
+        editor.penBegan()
+        editor.penEnded(.ended)
+        editor.penBegan()
+        editor.penEnded(.possible, directTouchCancelled: true)
+        editor.gestureCancelled()
+        var deliveries: [Int] = []
+        editor.finish { deliveries.append((try? $0.get().strokeCount) ?? -1) }
+        XCTAssertTrue(deliveries.isEmpty)
+        editor.drawingChanged(PKDrawing(strokes: [line()]))
+        XCTAssertEqual(deliveries, [1])
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 0) }
+        editor.penBegan()
+        editor.penEnded(.possible, directTouchCancelled: true)
+        XCTAssertTrue(editor.state.canRedo)
+        editor.redo { XCTAssertEqual(try? $0.get().strokeCount, 1) }
+        XCTAssertFalse(editor.state.isSettling)
+    }
+
+    @MainActor func testPossibleAloneAndRecognizedContactsStillWaitForInk() {
+        for (phase, cancelled) in [(UIGestureRecognizer.State.possible, false), (.ended, true)] {
+            let editor = InkCanvas(page: page)
+            editor.penBegan()
+            editor.penEnded(phase, directTouchCancelled: cancelled)
+            var result: Int?
+            editor.finish { result = try? $0.get().strokeCount }
+            XCTAssertNil(result)
+            XCTAssertTrue(editor.state.isSettling)
+            editor.drawingChanged(PKDrawing(strokes: [line()]))
+            XCTAssertEqual(result, 1)
+        }
+        let editor = InkCanvas(page: page)
+        editor.penBegan()
+        editor.drawingChanged(PKDrawing(strokes: [line()]))
+        editor.penEnded(.possible, directTouchCancelled: true)
+        XCTAssertEqual(editor.committed.strokeCount, 1)
+    }
+
     @MainActor func testRejectedContactSettlesBeforeTheNextCommand() async throws {
         let saved = InkSnapshot(page: page, revision: 7, drawing: PKDrawing(strokes: [line()]))
         let editor = InkCanvas(initial: saved)
@@ -551,7 +672,7 @@ final class InkTests: XCTestCase {
         let native = try XCTUnwrap(other.subviews.compactMap { $0 as? PKCanvasView }.first)
         for view in [editor, other] {
             view.penBegan()
-            view.penEnded(cancelled: false)
+            view.penEnded(.ended)
         }
         native.delegate = nil
         native.drawing = PKDrawing(strokes: saved.drawing.strokes + [line(y: 202)])
@@ -579,7 +700,7 @@ final class InkTests: XCTestCase {
         let oldDelegate = try XCTUnwrap(surface.delegate)
         let cleared = expectation(description: "One clear response")
         editor.penBegan()
-        editor.penEnded(cancelled: false) // No drawing notification after a rejected contact.
+        editor.penEnded(.ended) // No drawing notification after a rejected contact.
         editor.clear { result in
             XCTAssertEqual(try? result.get().strokeCount, 0)
             cleared.fulfill()
@@ -595,7 +716,7 @@ final class InkTests: XCTestCase {
         surface.drawing = PKDrawing(strokes: [line(), line(y: 88)])
         oldDelegate.canvasViewDrawingDidChange?(surface)
         XCTAssertFalse(editor.state.interrupted)
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertTrue(editor.state.isSettling)
         editor.drawingChanged(PKDrawing(strokes: [saved.drawing.strokes[0], line(y: 420)]))
         XCTAssertEqual(editor.committed.strokeCount, 2)
@@ -604,9 +725,9 @@ final class InkTests: XCTestCase {
     @MainActor func testLateCancellationKeepsPriorPressureUpdate() {
         let editor = InkCanvas(page: page)
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         var count: Int?
         editor.finish { count = try? $0.get().strokeCount }
         editor.gestureCancelled()
@@ -620,7 +741,7 @@ final class InkTests: XCTestCase {
     @MainActor func testClearPreservesLastConfirmedStrokeForUndo() {
         let editor = InkCanvas(page: page)
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         var count: Int?
         editor.clear { count = try? $0.get().strokeCount }
         XCTAssertNil(count)
@@ -634,7 +755,7 @@ final class InkTests: XCTestCase {
         let editor = InkCanvas(initial: InkSnapshot(page: page, revision: 1, drawing: PKDrawing(strokes: [line()])))
         let response = expectation(description: "Delivery interrupted exactly once")
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         editor.finish { result in
             if case .failure(.interrupted) = result { response.fulfill() }
             else { XCTFail("Unconfirmed ink was delivered") }
@@ -647,7 +768,7 @@ final class InkTests: XCTestCase {
         XCTAssertFalse(editor.state.isSettling)
         XCTAssertEqual(editor.committed.strokeCount, 1)
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         editor.drawingChanged(PKDrawing(strokes: [line(), line(y: 350)]))
         editor.finish { XCTAssertEqual(try? $0.get().strokeCount, 2) }
     }
@@ -667,7 +788,7 @@ final class InkTests: XCTestCase {
         if #available(iOS 17.5, *) { palette.handle(.runSystemShortcut, at: nil) }
         editor.penBegan()
         palette.handle(.switchEraser, at: nil)
-        editor.penEnded(cancelled: true)
+        editor.penEnded(.cancelled)
         editor.isHidden = true
         palette.handle(.switchEraser, at: nil)
         editor.isHidden = false
@@ -726,7 +847,7 @@ final class InkTests: XCTestCase {
         editor.drawingChanged(native.drawing)
         editor.penBegan()
         editor.drawingChanged(PKDrawing(strokes: native.drawing.strokes))
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertEqual(editor.committed.revision, revision)
         XCTAssertTrue(editor.state.canRedo)
         editor.redo { XCTAssertEqual(try? $0.get().strokeCount, 0) }
@@ -734,7 +855,7 @@ final class InkTests: XCTestCase {
         editor.tool = try InkTool()
         editor.penBegan()
         editor.drawingChanged(PKDrawing(strokes: native.drawing.strokes + [line(y: 430)]))
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertFalse(editor.state.canRedo)
         XCTAssertFalse(editor.state.interrupted)
         XCTAssertEqual(editor.committed.strokeCount, 2)
@@ -746,7 +867,7 @@ final class InkTests: XCTestCase {
         let editor = InkCanvas(initial: snapshot)
         editor.tool = try InkTool(eraserDiameter: 45, mode: .partial)
         editor.penBegan()
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertEqual(editor.committed.revision, 0)
         XCTAssertFalse(editor.state.isSettling)
         let mask = UIBezierPath(rect: CGRect(x: 210, y: 100, width: 53, height: 200))
@@ -754,7 +875,7 @@ final class InkTests: XCTestCase {
         editor.penBegan()
         editor.drawingChanged(PKDrawing(strokes: [masked]))
         editor.drawingChanged(PKDrawing(strokes: [masked]))
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertEqual(editor.committed.revision, 1)
         XCTAssertEqual(editor.committed.strokeCount, 1)
         XCTAssertNotNil(editor.committed.drawing.strokes.first?.mask)
@@ -769,12 +890,12 @@ final class InkTests: XCTestCase {
         editor.penBegan()
         let moved = cropped.drawing.transformed(using: CGAffineTransform(translationX: 125, y: 90))
         editor.drawingChanged(moved)
-        editor.penEnded(cancelled: false)
+        editor.penEnded(.ended)
         XCTAssertEqual(editor.committed.revision, 4)
         XCTAssertEqual(editor.committed.inkBounds!.midX - cropped.inkBounds!.midX, 125, accuracy: 1)
         editor.penBegan()
         editor.drawingChanged(PKDrawing())
-        editor.penEnded(cancelled: true)
+        editor.penEnded(.cancelled)
         XCTAssertEqual(editor.committed.strokeCount, 1)
         XCTAssertEqual(editor.committed.revision, 4)
     }
