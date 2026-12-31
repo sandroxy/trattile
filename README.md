@@ -135,6 +135,12 @@ replay.play()
 - `setRange(a, b)` 或 `try setRange(fromMillis: a, toMillis: b)` 选择区间并回到起点，要求 0 ≤ a < b ≤ 整页时长。起点以前的批注保留为背景。`startMillis` 和 `endMillis` 标明当前区间，`isLooping` 控制循环，`resetRange()` 恢复整页并保留当前位置。Android 无效参数抛出 `IllegalArgumentException`，iOS 抛出 `InkFailure.invalidConfiguration`。
 - 1 倍速依据每笔保留的采样时间展开，每笔至少 160 毫秒，笔间固定留 160 毫秒。规整图形使用合成时间。回放展示最终笔序和位置，不还原现实停顿、删改过程或撤销记录。局部擦过的笔画以最终可见形状整笔出现。播放过程中不展示被擦掉的轨迹。草稿仍须按私有数据管理。
 
+## 可选的单行算术
+
+单独接入 Android 的 `io.github.sandroxy:trattile-math`（包 `com.sandrox.trattile.math`）或 Swift 的 `TrattileMath`。这两个组件都无需画布、模型或网络。仅将**已核对**的算式传给 `InkArithmetic.evaluate`，例如 `12.5 × 4 − 3 =` 返回 `47`。Swift 使用 `try`，失败抛出 `MathIssue`，Kotlin 读取 `MathFailure.issue`。不要通过识别候选是否能算来猜题。
+
+支持十进制数字、正负号、加减乘除（含 ×、÷、*、/）、配对圆括号和可选的末尾等号。允许明确对应的全角写法。只接受显式运算，拒绝字母替代、相邻数字间空格、隐式乘法、上下标、已写答案和单位。每个数最多 12 位数字，其中小数最多 8 位。整行最多 256 个 UTF-16 单元、64 个词元及 8 层括号。分数先约分，运算值限定在对称的 64 位有符号整数范围内。最多 12 位小数可精确表示时展示十进制，否则返回约分后的分数。除零或超限明确失败。
+
 ## 编辑与交付
 
 - 每个编辑器绑定一页。尺寸和笔宽使用页面逻辑单位。画布居中等比适配，宿主对底图和画布一起做缩放、平移或旋转。换内容时更换内容修订标识。

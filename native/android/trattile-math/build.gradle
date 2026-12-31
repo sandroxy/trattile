@@ -1,0 +1,15 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'java-library'
+}
+
+group = "io.github.sandroxy"
+version = new groovy.json.JsonSlurper().parse(rootProject.file("../../plugin.json")).version
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+// Use the exact same cases as the Swift package tests.
+sourceSets.test.resources {
+    srcDir '../../ios/Tests/TrattileTests/Cases'
+    include 'arithmetic.tsv'
+}
+dependencies { testImplementation 'junit:junit:4.13.2' }

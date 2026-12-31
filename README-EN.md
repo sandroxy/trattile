@@ -135,6 +135,12 @@ replay.play()
 - Select an interval with `setRange(a, b)` or `try setRange(fromMillis: a, toMillis: b)` where 0 ≤ a < b ≤ duration. This rewinds to its start with earlier ink visible. Read `startMillis` and `endMillis`, toggle `isLooping` or use `resetRange()` to restore the full page at the current position. Invalid arguments raise `IllegalArgumentException` on Android or throw `InkFailure.invalidConfiguration` on iOS.
 - At 1×, retained sample times drive each stroke, with a minimum duration of 160 ms per stroke and a fixed 160 ms between strokes. Guided shapes use synthetic times. Replay shows final stroke order and positions. Real pauses, deleted ink, edits and undo history are excluded. Partially erased strokes appear in one step in their final visible shape. Keep editable drafts private.
 
+## Optional single-line arithmetic
+
+Use `io.github.sandroxy:trattile-math` (Android package `com.sandrox.trattile.math`) or `TrattileMath` in Swift. Neither needs a canvas, recognition model or network. Pass a reviewed expression to `InkArithmetic.evaluate`. For example, `12.5 × 4 − 3 =` gives `47`. Swift throws `MathIssue`. Kotlin exposes `MathFailure.issue`. Never rank recognition candidates by whether they parse.
+
+Accept decimal literals, signs, explicit addition, subtraction, multiplication and division (including ×, ÷, * and /), round brackets and an optional final equals sign. A small allowlist maps fullwidth forms. Reject letter substitutions, spaces inside numbers, implicit multiplication, superscripts, completed equations and units. Limits are 12 digits per number including at most 8 fractional digits, 256 UTF-16 units, 64 tokens and 8 levels of parentheses. Checked arithmetic uses reduced fractions with symmetric signed 64-bit bounds. Return exact decimals with at most 12 fractional digits, otherwise a reduced fraction. Division by zero and overflow fail explicitly.
+
 ## Editing and delivery
 
 - Bind one page to each editor. Dimensions and brush widths use logical page units. The canvas centers and fits the content. Transform the background and canvas together when zooming, moving or rotating. Change the content revision when replacing the background.
