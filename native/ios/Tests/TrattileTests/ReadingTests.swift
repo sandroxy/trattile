@@ -197,6 +197,14 @@ final class ReadingTests: XCTestCase {
         }
         XCTAssertEqual(attempts, 1)
         XCTAssertEqual(mixed.candidates, ["中文12"])
+        attempts = 0
+        let alternatives = try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, tags in
+            attempts += 1
+            let choice = ["I1", "II", "11"][attempts - 1]
+            return InkReading(candidates: [choice], source: .vision, languages: tags)
+        }
+        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(alternatives.candidates, ["I1", "II", "11"])
         XCTAssertThrowsError(try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, _ in
             throw InkReadingIssue.multipleLines
         }) { XCTAssertEqual($0 as? InkReadingIssue, .multipleLines) }

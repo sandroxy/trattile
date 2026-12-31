@@ -74,27 +74,30 @@ public enum InkReader {
             guard let result else { throw InkReadingIssue.noResult }
             return result
         }
+        var values = primary.map { [$0] } ?? []
         for radius in 1...2 {
             try Task.checkCancellation()
             let emphasized = emphasizingFineInk(line.image, radius: radius)
             do {
                 let extra = try recognize(emphasized, ["en-US"])
                 try Task.checkCancellation()
-                guard let result, let primary else { return extra }
-                var values = [primary]
-                for candidate in extra.candidates + result.candidates where !values.contains(candidate) && values.count < 3 {
+                guard result != nil else { return extra }
+                for candidate in extra.candidates where !values.contains(candidate) && values.count < 3 {
                     values.append(candidate)
                 }
-                return InkReading(candidates: values, source: .vision, languages: languages)
+                if values.count == 3 { break }
             } catch InkReadingIssue.noResult { continue }
               catch let issue as InkReadingIssue {
-                guard let result else { throw issue }
-                return result
+                guard result != nil else { throw issue }
+                break
             }
         }
         try Task.checkCancellation()
         guard let result else { throw InkReadingIssue.noResult }
-        return result
+        for candidate in result.candidates where !values.contains(candidate) && values.count < 3 {
+            values.append(candidate)
+        }
+        return InkReading(candidates: values, source: .vision, languages: languages)
     }
 
     /// Downsample once with a bounded diamond-shaped dilation. No segmentation or substitution.
@@ -102,7 +105,8 @@ public enum InkReader {
         // Give narrow, sparse groups more horizontal separation in the optional
         // pass. The displayed crop and the primary reading are unchanged.
         let aspect = image.size.width / image.size.height
-        let width = max(1, Int(120 * aspect * (aspect < 2 ? 1.2 : 1)))
+        let separation = aspect < 2 ? 1 + CGFloat(radius) * 0.1 : 1
+        let width = max(1, Int(120 * aspect * separation))
         let size = CGSize(width: width + 32, height: 152)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
