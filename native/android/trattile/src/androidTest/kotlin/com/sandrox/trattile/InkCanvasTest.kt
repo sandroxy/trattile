@@ -828,6 +828,79 @@ class InkCanvasTest {
         }
     }
 
+    private fun shadingLoop(seed: Int, count: Int, y: Float, tight: Boolean = false): InkMark {
+        val batch = androidx.ink.strokes.MutableStrokeInputBatch()
+        val random = kotlin.random.Random(seed)
+        val pen = InkTool.Pen(18f, 0x951746a0.toInt(), InkBrush.SHADING)
+        val turn = seed % 7
+        val jitter = if (tight) 0.002f else 0.1f
+        for (i in 0..count) {
+            val t = 2f * i / count
+            val angle = (t - 1f) * 6.2831855f
+            val x = if (tight) 840f + (5f + seed % 45) * kotlin.math.sin(angle * (1 + seed % 4))
+                else if (t <= 1) 80f + t * 760f else 840f + 89f * kotlin.math.sin(angle)
+            val dy = if (tight) (3f + seed % 45) * (cos(angle) - 1f)
+                else if (t <= 1) 44f * kotlin.math.sin(18.849556f * t) else 74f * (cos(angle) - 1f)
+            val force = if (i == count) 0f else random.nextInt(10, 779) / 4096f
+            val tilt = (if (tight) 1.05f else 0.5f) + 0.38f * cos(t * 4.1f) + random.nextFloat() * 0.08f
+            val rotation = when (turn) {
+                0 -> if (tight) 0f else 1.75f
+                1 -> random.nextFloat() * 6.28f
+                else -> (2.2f + cos(turn * t) + random.nextFloat() * 0.03f)
+            }
+            batch.add(androidx.ink.brush.InputToolType.STYLUS, x + random.nextFloat() * jitter,
+                y + dy + random.nextFloat() * jitter, i * 4L, pressure = force,
+                tiltRadians = tilt, orientationRadians = rotation)
+        }
+        return InkMark(androidx.ink.strokes.Stroke(pen.brush(), batch), pen.kind)
+    }
+
+    private fun eraserTap(x: Float, y: Float, diameter: Float = 82f): Sweep {
+        val batch = androidx.ink.strokes.MutableStrokeInputBatch()
+        batch.add(androidx.ink.brush.InputToolType.STYLUS, x, y, 0L)
+        return Sweep.outline(androidx.ink.strokes.Stroke(InkTool.Eraser(diameter).brush(), batch).shape)
+    }
+
+    @Test fun shadingTurnsSupportBothErasersAndKeepTheirGapsAfterMoving() {
+        for ((seed, count) in listOf(62 to 445, 120 to 90, 29 to 450, 71 to 450, 323 to 450)) {
+            val y = if (seed % 2 == 0) 1030f else 525f
+            val tight = seed == 62 || seed == 120
+            val mark = shadingLoop(seed, count, y, tight)
+            val tap = if (tight) eraserTap(840f, y, 5f) else eraserTap(840f, y - 148f)
+            assertNull(mark.erase(tap, EraserMode.STROKE))
+            val cut = mark.erase(tap, EraserMode.PARTIAL)!!
+            assertNotSame(mark, cut)
+            assertSame(cut, cut.erase(tap, EraserMode.PARTIAL))
+            assertFalse(cut.touches(tap.path))
+            if (tight) continue
+            assertTrue(cut.bounds.top > mark.bounds.top)
+            val second = cut.erase(eraserTap(460f, y), EraserMode.PARTIAL)!!
+            assertNotSame(cut, second)
+            val moved = second.moved(50f, 20f)
+            assertSame(moved, moved.erase(eraserTap(510f, y + 20f, 16f), EraserMode.STROKE))
+            assertNull(moved.erase(eraserTap(890f, y + 20f), EraserMode.STROKE))
+            assertNull(moved.erase(Sweep(listOf(floatArrayOf(0f, 0f, 1200f, 0f, 1200f, 1080f, 0f, 1080f))),
+                EraserMode.PARTIAL))
+        }
+    }
+
+    @Test fun shadingMasksOnlyAffectTheirOwnStroke() {
+        val mark = shadingLoop(29, 450, 525f)
+        val tap = eraserTap(840f, 377f)
+        val cut = mark.erase(tap, EraserMode.PARTIAL)!!.moved(30f, 0f)
+        val below = mark.moved(30f, 0f)
+        val area = RectF(700f, 340f, 1040f, 560f)
+        val single = InkSnapshot(page, 1, listOf(below)).renderRegion(area)
+        val layered = InkSnapshot(page, 2, listOf(below, cut))
+        val image = layered.renderRegion(area)
+        val restored = InkSnapshot.restore(page, layered.draft())
+        assertTrue(image.sameAs(restored.renderRegion(area)))
+        assertNotEquals(Color.WHITE, single.getPixel(680, 148))
+        assertEquals(single.getPixel(680, 148), image.getPixel(680, 148))
+        assertNotEquals(single.getPixel(680, 740), image.getPixel(680, 740))
+        assertFalse(restored.strokes.last().touches(eraserTap(870f, 377f, 12f).path))
+    }
+
     @Test fun stationaryTipsAndRotatingShadingSurviveRepeatedCuts() {
         val sweep = Sweep(listOf(floatArrayOf(310f, 100f, 340f, 100f, 340f, 360f, 310f, 360f)))
         for (kind in listOf(InkBrush.NIB, InkBrush.SHADING)) {

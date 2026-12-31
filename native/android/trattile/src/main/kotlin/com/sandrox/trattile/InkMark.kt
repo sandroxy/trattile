@@ -3,6 +3,8 @@ package com.sandrox.trattile
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import androidx.ink.geometry.MutableVec
 import androidx.ink.geometry.PartitionedMesh
@@ -45,10 +47,15 @@ internal class Sweep(val contours: List<FloatArray>) {
 }
 
 @Suppress("DEPRECATION")
-internal fun Path.bounds() = RectF().also { computeBounds(it, true) }
+internal fun Path.bounds(out: RectF = RectF()) = out.also { computeBounds(it, true) }
+
+private fun Path.remove(area: Path) {
+    if (!op(area, Path.Op.DIFFERENCE)) throw PathFailure(Path.Op.DIFFERENCE)
+}
 
 internal class Cut(val sweep: Sweep, val x: Float, val y: Float) {
-    fun path() = Path(sweep.path).apply { offset(-x, -y) }
+    val path = if (x == 0f && y == 0f) sweep.path else Path(sweep.path).apply { offset(-x, -y) }
+    val bounds = if (path === sweep.path) sweep.bounds else path.bounds()
 }
 
 /** Geometry and cuts are local to a mark. A lasso move translates both together. */
@@ -58,29 +65,46 @@ internal class InkMark(
     val x: Float = 0f,
     val y: Float = 0f,
     val cuts: List<Cut> = emptyList(),
-    private val remaining: Path? = null,
-    val pressureTip: Boolean = false
+    private val outline: Path? = null,
+    val pressureTip: Boolean = false,
+    private val visibleTipBounds: RectF? = null
 ) {
     private val shaped = kind.shaped || pressureTip
     val inputs get() = stroke.inputs
     val brush get() = stroke.brush
     private val shape by lazy {
-        remaining ?: if (shaped) TipPath.outline(stroke, kind) else Sweep.outline(stroke.shape).path
+        outline ?: if (shaped) TipPath.outline(stroke, kind) else Sweep.outline(stroke.shape).path
     }
-    // Only build the compact boundary on the first edit. Keep pen-up and rendering cheap.
-    private val editable by lazy {
-        if (shaped && remaining == null) TipPath.editOutline(stroke, kind) else shape
-    }
-    val bounds = (if (shaped) shape.bounds() else remaining?.bounds() ?: stroke.shape.computeBoundingBox()?.let {
-        RectF(it.xMin, it.yMin, it.xMax, it.yMax)
-    } ?: RectF()).apply { offset(x, y) }
+    val bounds = when {
+        visibleTipBounds != null -> RectF(visibleTipBounds)
+        shaped || outline != null -> shape.bounds()
+        else -> stroke.shape.computeBoundingBox()?.let { RectF(it.xMin, it.yMin, it.xMax, it.yMax) } ?: RectF()
+    }.apply { offset(x, y) }
 
-    fun moved(dx: Float, dy: Float) = InkMark(stroke, kind, x + dx, y + dy, cuts, remaining, pressureTip)
+    fun moved(dx: Float, dy: Float) =
+        InkMark(stroke, kind, x + dx, y + dy, cuts, outline, pressureTip, visibleTipBounds)
 
-    private fun overlaps(path: Path): Boolean {
+    private fun overlaps(query: Path): Boolean {
         val intersection = Path()
-        if (!intersection.op(editable, path, Path.Op.INTERSECT)) throw PathFailure(Path.Op.INTERSECT)
-        return !intersection.isEmpty
+        fun hits(part: Path, area: Path): Boolean {
+            if (!intersection.op(part, area, Path.Op.INTERSECT)) throw PathFailure(Path.Op.INTERSECT)
+            return !intersection.isEmpty
+        }
+        if (!shaped) return hits(shape, query)
+
+        // Intersect only the part of the query that is still visible on this mark.
+        val area = if (cuts.isEmpty()) query else Path(query)
+        val box = area.bounds()
+        for (cut in cuts) {
+            if (!RectF.intersects(box, cut.bounds)) continue
+            area.remove(cut.path)
+            if (area.isEmpty) return false
+            area.bounds(box)
+        }
+        val partBox = RectF()
+        return TipPath.anyPart(stroke, kind) { part ->
+            RectF.intersects(part.bounds(partBox), box) && hits(part, area)
+        }
     }
 
     fun touches(area: Path): Boolean = overlaps(Path(area).apply { offset(-x, -y) })
@@ -88,31 +112,65 @@ internal class InkMark(
     fun erase(sweep: Sweep, mode: EraserMode): InkMark? {
         if (!RectF.intersects(bounds, sweep.bounds)) return this
         val cut = Cut(sweep, x, y)
-        val path = cut.path()
-        if (!overlaps(path)) return this
+        if (!overlaps(cut.path)) return this
         if (mode == EraserMode.STROKE) return null
-        return subtract(cut, path)
+        return subtract(cut)
     }
 
-    fun subtract(cut: Cut, path: Path = cut.path()): InkMark? {
-        val next = Path()
-        if (!next.op(editable, path, Path.Op.DIFFERENCE)) throw PathFailure(Path.Op.DIFFERENCE)
-        if (next.isEmpty || next.bounds().isEmpty) return null
-        return InkMark(stroke, kind, x, y, cuts + cut, next, pressureTip)
+    fun subtract(cut: Cut): InkMark? {
+        if (!shaped) {
+            val next = Path(shape).apply { remove(cut.path) }
+            if (next.isEmpty || next.bounds().isEmpty) return null
+            return InkMark(stroke, kind, x, y, cuts + cut, next)
+        }
+        val masks = cuts + cut
+        val visible = visibleTipBounds ?: shape.bounds()
+        val box = cut.bounds
+        // An interior cut cannot move any of the four extrema.
+        val next = if (box.left > visible.left && box.top > visible.top &&
+            box.right < visible.right && box.bottom < visible.bottom) visible else remainingBounds(masks)
+        if (next.isEmpty) return null
+        return InkMark(stroke, kind, x, y, masks, shape, pressureTip, next)
+    }
+
+    private fun remainingBounds(masks: List<Cut>): RectF {
+        val result = RectF()
+        val box = RectF()
+        TipPath.anyPart(stroke, kind) { part ->
+            part.bounds(box)
+            if (!box.isEmpty && !result.contains(box)) {
+                for (mask in masks) {
+                    if (!RectF.intersects(box, mask.bounds)) continue
+                    part.remove(mask.path)
+                    if (part.isEmpty) break
+                }
+                if (!part.isEmpty) result.union(part.bounds(box))
+            }
+            false
+        }
+        return result
     }
 
     // Packed stroke meshes can produce long spikes on hardware canvases after pen-up.
-    // All supported brushes use a solid fill. Reuse the visible outline used for hit testing.
+    // Draw the winding fill once so translucent overlaps do not darken. Isolate the
+    // eraser masks to this mark so they never punch holes in older ink or the page.
+    private val clearing by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
+    }
+
     fun draw(canvas: Canvas, paint: Paint) {
         paint.color = brush.colorIntArgb
-        if (x == 0f && y == 0f) {
+        val masked = shaped && cuts.isNotEmpty()
+        if (!masked && x == 0f && y == 0f) {
             canvas.drawPath(shape, paint)
             return
         }
         val checkpoint = canvas.save()
         try {
             canvas.translate(x, y)
+            if (masked) canvas.saveLayer(shape.bounds(), null)
             canvas.drawPath(shape, paint)
+            if (masked) for (cut in cuts) canvas.drawPath(cut.path, clearing)
         } finally {
             canvas.restoreToCount(checkpoint)
         }
