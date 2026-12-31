@@ -759,6 +759,104 @@ class InkCanvasTest {
         assertEquals(0, empty.strokeCount)
     }
 
+    @Test fun denseStylusErasersRespectVisibleInkAndHistory() = editing {
+        val eraser = InkTool.Eraser(52f, EraserMode.PARTIAL)
+        fun trace(count: Int, button: Boolean = false, point: (Int) -> Pair<Float, Float>) {
+            val start = SystemClock.uptimeMillis()
+            val pen = MotionEvent.PointerProperties().apply {
+                id = 1
+                toolType = MotionEvent.TOOL_TYPE_STYLUS
+            }
+            for (i in 0..count) {
+                val pos = point(i)
+                val coordinates = MotionEvent.PointerCoords().apply {
+                    x = pos.first
+                    y = pos.second
+                    pressure = if (i == count) 0f else 0.5f + 0.4f * cos(i * 0.06f)
+                }
+                val action = when (i) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    count -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                val event = MotionEvent.obtain(start, start + i * 4L, action, 1,
+                    arrayOf(pen), arrayOf(coordinates), 0,
+                    if (button && i < count) MotionEvent.BUTTON_STYLUS_PRIMARY else 0,
+                    1f, 1f, 0, 0, android.view.InputDevice.SOURCE_STYLUS, 0)
+                try { assertTrue(editor.dispatchTouchEvent(event)) } finally { event.recycle() }
+                assertNull(editor.lastInputIssue)
+            }
+        }
+
+        for (kind in listOf(InkBrush.NIB, InkBrush.SHADING, InkBrush.MONOLINE)) {
+            val before = complete { done ->
+                editor.tool = InkTool.Pen(18f, kind = kind)
+                for (row in 1..5) trace(320) { i ->
+                    (80.5f + 1.8f * i) to (row * 80f + 1.4f * cos(i * 0.1f))
+                }
+                editor.shortcutEraser = eraser
+                trace(76, true) { i -> (225.5f + 1.7f * cos(i * 0.17f)) to (40f + i) }
+                editor.finish(done)
+            }
+            assertEquals(5, before.strokeCount)
+            assertEquals(1, before.strokes[0].cuts.size)
+            val cut = complete { done ->
+                editor.tool = eraser
+                trace(100) { i -> (345.5f + 1.2f * cos(i * 0.17f)) to (192f + i) }
+                editor.finish(done)
+            }
+            assertEquals(before.revision + 1, cut.revision)
+            val bitmap = cut.render(960, 540)
+            assertEquals(0, bitmap.getPixel(226, 80))
+            assertEquals(0, bitmap.getPixel(346, 240))
+            assertTrue(bitmap.getPixel(395, 240) ushr 24 > 0)
+            assertTrue(bitmap.sameAs(InkSnapshot.restore(page, cut.draft()).render(960, 540)))
+            val removed = complete { done ->
+                editor.tool = InkTool.Pen(18f, kind = kind)
+                editor.shortcutEraser = InkTool.Eraser(24f)
+                trace(60, true) { i -> 346f to (210f + i) }
+                assertSame(cut, editor.committed)
+                trace(60, true) { i -> 395f to (210f + i) }
+                editor.tool = InkTool.Eraser(24f)
+                trace(60) { i -> 290f to (50f + i) }
+                editor.finish(done)
+            }
+            assertEquals(3, removed.strokeCount)
+            assertEquals(4, complete(editor::undo).strokeCount)
+            assertEquals(3, complete(editor::redo).strokeCount)
+            complete(editor::clear)
+        }
+    }
+
+    @Test fun stationaryTipsAndRotatingShadingSurviveRepeatedCuts() {
+        val sweep = Sweep(listOf(floatArrayOf(310f, 100f, 340f, 100f, 340f, 360f, 310f, 360f)))
+        for (kind in listOf(InkBrush.NIB, InkBrush.SHADING)) {
+            val pen = InkTool.Pen(18f, kind = kind)
+            val batch = androidx.ink.strokes.MutableStrokeInputBatch()
+            val random = kotlin.random.Random(65)
+            for (i in 0..360) {
+                // Pause over one location with tiny movements, varying pressure and rotation.
+                val x = 65f + (if (i < 90) i else maxOf(90, i - 180)) * 2.9f
+                val y = 230f + random.nextInt(4) * 0.125f
+                batch.add(androidx.ink.brush.InputToolType.STYLUS, x, y, i * 4L,
+                    pressure = 0.72f + 0.22f * cos(i * 0.13f), tiltRadians = 0.6f,
+                    orientationRadians = random.nextFloat() * 6.28f)
+            }
+            val mark = InkMark(androidx.ink.strokes.Stroke(pen.brush(), batch), kind)
+            val cut = mark.erase(sweep, EraserMode.PARTIAL)!!
+            assertNotSame(mark, cut)
+            assertSame(cut, cut.erase(sweep, EraserMode.STROKE))
+            val snapshot = InkSnapshot(page, 1, listOf(cut))
+            val result = snapshot.render(1920, 1080)
+            for (x in 80..560) {
+                if (x in 309..341) continue
+                assertTrue("Missing $kind at $x", result.getPixel(x, 230) ushr 24 > 0)
+            }
+            assertEquals(0, result.getPixel(325, 230))
+            assertTrue(result.sameAs(InkSnapshot.restore(page, snapshot.draft()).render(1920, 1080)))
+        }
+    }
+
     @Test fun brushFamiliesAndSharedSweepRoundTrip() = editing {
         val output = complete {
             InkBrush.entries.forEachIndexed { i, kind ->

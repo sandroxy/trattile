@@ -38,7 +38,8 @@ internal class InkContact(start: MotionEvent, val tool: InkTool, inverse: Matrix
     private var lastX = Float.NaN
     private var lastY = Float.NaN
 
-    private fun reports(axis: Int) = type == InputToolType.STYLUS && device?.getMotionRange(axis, source) != null
+    // The eraser is a fixed-diameter sweep. Do not feed unrelated pen axes into its batch.
+    private fun reports(axis: Int) = tool is InkTool.Pen && stylus && device?.getMotionRange(axis, source) != null
 
     fun append(event: MotionEvent, index: Int, finish: Boolean): Boolean {
         batch.clear()

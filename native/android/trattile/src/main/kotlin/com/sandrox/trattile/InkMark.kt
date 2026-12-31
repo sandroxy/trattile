@@ -8,6 +8,8 @@ import androidx.ink.geometry.MutableVec
 import androidx.ink.geometry.PartitionedMesh
 import androidx.ink.strokes.Stroke
 
+internal class PathFailure(val operation: Path.Op) : Exception(operation.name)
+
 /** A sweep is shared across the marks it actually intersects. Retain page-unit geometry, never pixels. */
 internal class Sweep(val contours: List<FloatArray>) {
     val path = Path().apply {
@@ -63,6 +65,10 @@ internal class InkMark(
     private val shape by lazy {
         remaining ?: if (kind.shaped) TipPath.outline(stroke, kind) else Sweep.outline(stroke.shape).path
     }
+    // Only build the compact boundary on the first edit. Keep pen-up and rendering cheap.
+    private val editable by lazy {
+        if (kind.shaped && remaining == null) TipPath.editOutline(stroke, kind) else shape
+    }
     val bounds = (if (kind.shaped) shape.bounds() else remaining?.bounds() ?: stroke.shape.computeBoundingBox()?.let {
         RectF(it.xMin, it.yMin, it.xMax, it.yMax)
     } ?: RectF()).apply { offset(x, y) }
@@ -71,7 +77,7 @@ internal class InkMark(
 
     private fun overlaps(path: Path): Boolean {
         val intersection = Path()
-        if (!intersection.op(shape, path, Path.Op.INTERSECT)) throw InkException(InkFailure.INTERRUPTED)
+        if (!intersection.op(editable, path, Path.Op.INTERSECT)) throw PathFailure(Path.Op.INTERSECT)
         return !intersection.isEmpty
     }
 
@@ -88,7 +94,7 @@ internal class InkMark(
 
     fun subtract(cut: Cut, path: Path = cut.path()): InkMark? {
         val next = Path()
-        if (!next.op(shape, path, Path.Op.DIFFERENCE)) throw InkException(InkFailure.INTERRUPTED)
+        if (!next.op(editable, path, Path.Op.DIFFERENCE)) throw PathFailure(Path.Op.DIFFERENCE)
         if (next.isEmpty || next.bounds().isEmpty) return null
         return InkMark(stroke, kind, x, y, cuts + cut, next)
     }

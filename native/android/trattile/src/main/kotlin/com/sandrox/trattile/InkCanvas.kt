@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Paint
 import android.os.Build
@@ -37,6 +38,9 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
     enum class InputIssue { INVALID_SAMPLE, GEOMETRY }
     /** Latest interruption in this session. Contains no input samples. */
     var lastInputIssue: InputIssue? = null
+        private set
+    /** Native operation that failed, or null if the latest issue was unrelated to path editing. */
+    var lastFailedPathOp: Path.Op? = null
         private set
     private var interrupted = false
     private var selection: InkSelection? = null
@@ -259,8 +263,8 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
                     applyStroke(input)
                     null
                 }
-            } catch (_: InkException) {
-                interrupt(InputIssue.GEOMETRY)
+            } catch (failure: PathFailure) {
+                interrupt(InputIssue.GEOMETRY, failure.operation)
                 return true
             }
             if (before !== committed) dry.invalidate()
@@ -271,8 +275,9 @@ class InkCanvas(context: Context, initial: InkSnapshot) : FrameLayout(context) {
         return true
     }
 
-    private fun interrupt(issue: InputIssue) {
+    private fun interrupt(issue: InputIssue, operation: Path.Op? = null) {
         lastInputIssue = issue
+        lastFailedPathOp = operation
         interrupted = true
         contact = null
         resetOverlays()

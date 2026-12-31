@@ -89,6 +89,8 @@ SignaturePad uses the compact set by default. Set `pad.allowsExtendedTools = tru
 
 Set `InkTool.Pen(width = 12f, argb = 0xff183458.toInt(), kind = InkBrush.NIB)` to switch brushes. Choose a pressure pen, monoline, highlighter, dashed line, broad nib or shading brush. The high byte controls opacity. Shading responds to available tilt, orientation and pressure axes. Select `InkTool.Eraser(60f, EraserMode.PARTIAL)` to remove part of a mark. The default is `STROKE`. Editable drafts retain hidden paths. Never use erasing to redact a draft.
 
+On Android, `lastInputIssue` distinguishes invalid samples from geometry failures. For a geometry failure, `lastFailedPathOp` identifies merging, intersection or subtraction. An interrupted gesture never commits a partial edit or overwrites earlier ink.
+
 SignaturePad exposes one-tap pen, stroke eraser and partial eraser shortcuts. It limits the tool sheet to the current pen and both erasers unless the host sets `pad.allowsExtendedTools = true`. The extended sheet includes brushes, width, RGB color and opacity. Apply confirms the settings. Tap outside or press Back to cancel.
 
 Retain an `InkPalette(editor)` and call `show()` to open the sheet. Use `selectPen()` or `selectEraser(EraserMode.PARTIAL)` for shortcuts. Pass a shared `InkPalette.Preferences()` as the second constructor argument to retain brush settings, separate eraser widths and the last three custom colors across pages. The host controls the active `editor.tool`, `editor.guide` and `editor.shortcutEraser` for each editor.

@@ -8,7 +8,8 @@ import kotlin.math.sin
 
 /** Sweep an elliptic tip along the samples. Use one winding fill, including at overlaps. */
 internal class TipPath(private val kind: InkBrush, private val width: Float) {
-    val path = Path()
+    var path = Path()
+        private set
     private var previous = FloatArray(24)
     private var current = FloatArray(24)
     private var hasPoint = false
@@ -41,7 +42,13 @@ internal class TipPath(private val kind: InkBrush, private val width: Float) {
                 path.moveTo(previous[j], previous[j + 1])
                 path.lineTo(previous[i], previous[i + 1])
                 path.lineTo(current[i], current[i + 1])
-                path.lineTo(current[j], current[j + 1])
+                // A rotating tip can fold the far half of a bridge backwards. Avoid
+                // negative winding that would punch a hole in another overlapping stamp.
+                val ax = current[i] - previous[j]
+                val ay = current[i + 1] - previous[j + 1]
+                if (ax * (current[j + 1] - previous[j + 1]) > ay * (current[j] - previous[j])) {
+                    path.lineTo(current[j], current[j + 1])
+                }
                 path.close()
             }
         }
@@ -52,6 +59,29 @@ internal class TipPath(private val kind: InkBrush, private val width: Float) {
     }
 
     companion object {
+        // Direct PathOps over hundreds of mutually overlapping stamps can stall even on a
+        // tiny stroke. Merge adjacent pieces in input order before performing a Boolean edit.
+        // The first bridge in each piece still starts at the preceding sample.
+        fun editOutline(stroke: Stroke, kind: InkBrush): Path {
+            val tip = TipPath(kind, stroke.brush.size)
+            val input = StrokeInput()
+            var index = 0
+            fun merge(count: Int): Path {
+                if (count <= 1) {
+                    if (count == 0) return tip.path
+                    stroke.inputs.populate(index++, input)
+                    tip.path = Path()
+                    tip.add(input.x, input.y, input.pressure, input.tiltRadians, input.orientationRadians)
+                    return tip.path
+                }
+                val left = merge(count / 2)
+                val right = merge(count - count / 2)
+                if (!left.op(right, Path.Op.UNION)) throw PathFailure(Path.Op.UNION)
+                return left
+            }
+            return merge(stroke.inputs.size)
+        }
+
         fun outline(stroke: Stroke, kind: InkBrush): Path {
             val tip = TipPath(kind, stroke.brush.size)
             val input = StrokeInput()

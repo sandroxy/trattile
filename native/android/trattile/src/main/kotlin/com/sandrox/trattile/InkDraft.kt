@@ -142,7 +142,7 @@ internal object InkDraft {
                     var mark = InkMark(Stroke(pen.brush(), batch), kind, dx, dy)
                     for (cut in masks) {
                         mark = try { mark.subtract(cut) ?: invalid() }
-                        catch (_: InkException) { invalid() }
+                        catch (_: PathFailure) { invalid() }
                     }
                     mark
                 }
