@@ -81,7 +81,7 @@ public enum InkReader {
             do {
                 let extra = try recognize(emphasized, ["en-US"])
                 try Task.checkCancellation()
-                guard result != nil else { return extra }
+                if result == nil { result = extra }
                 for candidate in extra.candidates where !values.contains(candidate) && values.count < 3 {
                     values.append(candidate)
                 }
@@ -97,7 +97,7 @@ public enum InkReader {
         for candidate in result.candidates where !values.contains(candidate) && values.count < 3 {
             values.append(candidate)
         }
-        return InkReading(candidates: values, source: .vision, languages: languages)
+        return InkReading(candidates: values, source: .vision, languages: result.languages)
     }
 
     /// Downsample once with a bounded diamond-shaped dilation. No segmentation or substitution.

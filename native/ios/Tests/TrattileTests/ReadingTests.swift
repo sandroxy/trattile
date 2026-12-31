@@ -186,10 +186,17 @@ final class ReadingTests: XCTestCase {
         let fallback = try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, tags in
             attempts += 1
             guard tags == ["en-US"] else { throw InkReadingIssue.noResult }
-            return InkReading(candidates: ["11"], source: .vision, languages: tags)
+            return InkReading(candidates: attempts == 3 ? ["I1"] : ["11"], source: .vision, languages: tags)
         }
-        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(attempts, 4)
+        XCTAssertEqual(fallback.candidates, ["I1", "11"])
         XCTAssertEqual(fallback.languages, ["en-US"])
+        var retries = 0
+        XCTAssertThrowsError(try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, tags in
+            if tags == ["en-US"] { retries += 1 }
+            throw InkReadingIssue.noResult
+        }) { XCTAssertEqual($0 as? InkReadingIssue, .noResult) }
+        XCTAssertEqual(retries, 2)
         attempts = 0
         let mixed = try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, tags in
             attempts += 1
