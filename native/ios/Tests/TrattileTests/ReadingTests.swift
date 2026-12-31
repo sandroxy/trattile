@@ -70,6 +70,70 @@ final class ReadingTests: XCTestCase {
         XCTAssertTrue(try InkLine(snapshot: plus, region: rect.offsetBy(dx: 20, dy: 0)).requiresLayoutReview)
     }
 
+    func testOverlappingRaisedInkRequiresReview() throws {
+        // Synthetic 2²+3. The base extends under the exponent without touching it.
+        let paths: [[(Int, Int)]] = [
+            [(89,159), (96,144), (111,135), (129,132), (146,135), (158,146), (161,158), (155,174), (141,187), (92,229), (191,229)],
+            [(167,87), (172,78), (182,73), (197,74), (206,80), (208,88), (204,97), (169,123), (221,123)],
+            [(295,147), (295,215)],
+            [(262,181), (328,181)],
+            [(365,146), (379,136), (400,133), (418,140), (422,153), (416,167), (399,178), (385,180), (405,180), (421,187), (427,202), (421,218), (407,228), (384,228), (365,217)]
+        ]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let bounds = CGRect(x: 0, y: 0, width: 656, height: 369)
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        for width: CGFloat in [6, 3, 10] {
+            for (dx, dy) in [(0, 0), (33, 0), (0, 18), (15, 32)] {
+                let image = renderer.image { context in
+                    UIColor.white.setFill()
+                    context.fill(bounds)
+                    let pen = context.cgContext
+                    pen.setStrokeColor(UIColor.black.cgColor)
+                    pen.setLineWidth(width)
+                    pen.setLineCap(.round)
+                    pen.setLineJoin(.round)
+                    for (index, path) in paths.enumerated() {
+                        pen.addLines(between: path.map { x, y in
+                            CGPoint(x: x + (index == 1 ? dx : 0), y: y + (index == 1 ? dy : 0))
+                        })
+                        pen.strokePath()
+                    }
+                }
+                XCTAssertTrue(try InkLine.crop(image).review, "width=\(width) offset=\(dx),\(dy)")
+            }
+        }
+    }
+
+    func testAlignedDigitsStayDistinctFromLoweredDots() throws {
+        let rect = CGRect(x: 0, y: 0, width: 600, height: 155)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(bounds: rect, format: format)
+        func sum(decimal: Bool) -> UIImage {
+            renderer.image { context in
+                UIColor.white.setFill()
+                context.fill(rect)
+                let font = UIFont.systemFont(ofSize: 90)
+                ("2" as NSString).draw(at: CGPoint(x: 10, y: 20), withAttributes: [.font: font])
+                ("2+3" as NSString).draw(at: CGPoint(x: 90, y: 20), withAttributes: [.font: font])
+                if decimal {
+                    UIColor.black.setFill()
+                    context.cgContext.fillEllipse(in: CGRect(x: 72, y: 100, width: 6, height: 6))
+                }
+            }
+        }
+        XCTAssertFalse(try InkLine.crop(sum(decimal: false)).review)
+        XCTAssertTrue(try InkLine.crop(sum(decimal: true)).review)
+        let solid = renderer.image { context in
+            UIColor.white.setFill()
+            context.fill(rect)
+            UIColor.black.setFill()
+            context.fill(rect.insetBy(dx: 1, dy: 1))
+        }
+        XCTAssertFalse(try InkLine.crop(solid).review)
+    }
+
     func testReviewRaisedCharactersAndRejectSeparateRows() throws {
         let base = stroke([(20, 20), (20, 110)])
         let raised = stroke([(60, 20), (60, 53)])

@@ -30,8 +30,8 @@ class InkLine private constructor(
             val w = source.width
             val h = source.height
             require(w <= 1536 && h <= 1536)
-            val low = IntArray(w) { -1 }
-            val high = IntArray(w) { h }
+            val columns = BooleanArray(w)
+            var filled = 0
             val rows = BooleanArray(h)
             val occupied = BooleanArray(w * h)
             val row = IntArray(w)
@@ -50,8 +50,8 @@ class InkLine private constructor(
                     right = maxOf(right, x)
                     rows[y] = true
                     occupied[y * w + x] = true
-                    high[x] = minOf(y, high[x])
-                    low[x] = y
+                    columns[x] = true
+                    filled++
                 }
             }
             if (bottom < top) throw InkReadingException(InkReadingIssue.EMPTY)
@@ -67,43 +67,53 @@ class InkLine private constructor(
             if (width > 32 * height) throw InkReadingException(InkReadingIssue.TOO_WIDE)
             // An edge contact can be a clipped digit. Never infer the missing content.
             var review = left == 0 || right == w - 1 || top == 0 || bottom == h - 1
-            var start = left
-            var upper = h
-            var lower = -1
             gap = 0
-            for (x in left..right + 1) {
-                if (x <= right && low[x] >= 0) {
-                    upper = minOf(upper, high[x])
-                    lower = maxOf(lower, low[x])
-                    gap = 0
-                } else {
-                    // Raised clusters, detached dots and long gaps can change the meaning.
-                    if (!review && lower >= 0) {
-                        review = lower < bottom - height / 3 || upper > top + 2 * height / 3
-                        // Separate bands within the same column group can be the two dots
-                        // of a division sign, an equals sign or stacked notation.
-                        var blank = 0
-                        for (y in upper..lower) {
-                            val offset = y * w
-                            val present = (start until x).any { occupied[offset + it] }
-                            blank = if (present) 0 else blank + 1
-                            if (blank >= maxOf(2, height / 24)) {
-                                review = true
-                                break
-                            }
-                        }
-                    }
-                    start = x + 1
-                    upper = h
-                    lower = -1
-                    if (++gap > height) review = true
-                }
+            for (x in left..right) {
+                gap = if (columns[x]) 0 else gap + 1
+                if (gap > height) review = true
             }
+            if (!review) review = hasDetachedInk(occupied, w, top + 2 * height / 3, filled)
             val pad = maxOf(2, height / 8)
             val copy = Bitmap.createBitmap(width + pad * 2, height + pad * 2, Bitmap.Config.ARGB_8888)
             copy.eraseColor(Color.WHITE)
             Canvas(copy).drawBitmap(source, (pad - left).toFloat(), (pad - top).toFloat(), null)
             return InkLine(copy, box, review)
+        }
+
+        // A raised mark can overlap the base in both projections. Follow actual ink
+        // from the lower third of the line using eight-connected horizontal runs.
+        // Only the scratch mask is consumed. The caller has ruled out edge contact.
+        private fun hasDetachedInk(mask: BooleanArray, stride: Int, row: Int, filled: Int): Boolean {
+            val pending = IntArray(2 * stride)
+            val neighbors = intArrayOf(-stride, stride)
+            var count = 0
+            var remaining = filled
+            for (seed in row * stride until (row + 1) * stride) {
+                if (!mask[seed]) continue
+                pending[count++] = seed
+                while (count > 0) {
+                    val point = pending[--count]
+                    if (!mask[point]) continue
+                    var left = point
+                    var right = point
+                    while (mask[left - 1]) left--
+                    while (mask[right + 1]) right++
+                    mask.fill(false, left, right + 1)
+                    remaining -= right - left + 1
+                    for (offset in neighbors) {
+                        var inside = false
+                        for (i in (left - 1 + offset)..(right + 1 + offset)) {
+                            if (mask[i] && !inside) {
+                                // Ask for review rather than grow a stack on pathological input.
+                                if (count == pending.size) return true
+                                pending[count++] = i
+                            }
+                            inside = mask[i]
+                        }
+                    }
+                }
+            }
+            return remaining != 0
         }
     }
 }

@@ -104,6 +104,52 @@ class ReadingTest {
         assertTrue(sample { p -> drawRect(0f, 30f, 40f, 110f, p) }.requiresLayoutReview)
     }
 
+    @Test fun overlappingRaisedInkRequiresReview() {
+        // Synthetic 2²+3. The base extends under the exponent without touching it.
+        val paths = listOf(
+            intArrayOf(89,159, 96,144, 111,135, 129,132, 146,135, 158,146, 161,158, 155,174, 141,187, 92,229, 191,229),
+            intArrayOf(167,87, 172,78, 182,73, 197,74, 206,80, 208,88, 204,97, 169,123, 221,123),
+            intArrayOf(295,147, 295,215),
+            intArrayOf(262,181, 328,181),
+            intArrayOf(365,146, 379,136, 400,133, 418,140, 422,153, 416,167, 399,178, 385,180, 405,180, 421,187, 427,202, 421,218, 407,228, 384,228, 365,217)
+        )
+        for (width in listOf(6f, 3f, 10f)) {
+            for ((dx, dy) in listOf(0 to 0, 33 to 0, 0 to 18, 15 to 32)) {
+                val image = Bitmap.createBitmap(656, 369, Bitmap.Config.ARGB_8888)
+                image.eraseColor(Color.WHITE)
+                val canvas = Canvas(image)
+                val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    strokeWidth = width
+                    strokeCap = Paint.Cap.ROUND
+                }
+                for ((index, path) in paths.withIndex()) {
+                    canvas.save()
+                    if (index == 1) canvas.translate(dx.toFloat(), dy.toFloat())
+                    for (i in 2 until path.size step 2) {
+                        canvas.drawLine(path[i - 2].toFloat(), path[i - 1].toFloat(),
+                            path[i].toFloat(), path[i + 1].toFloat(), pen)
+                    }
+                    canvas.restore()
+                }
+                val line = InkLine.crop(image, RectF(0f, 0f, 656f, 369f))
+                assertTrue("width=$width offset=($dx,$dy)", line.requiresLayoutReview)
+                image.recycle()
+                line.image.recycle()
+            }
+        }
+    }
+
+    @Test fun alignedDigitsStayDistinctFromLoweredDots() {
+        fun sum(decimal: Boolean) = sample { p ->
+            drawText("2", 10f, 115f, p)
+            if (decimal) drawCircle(75f, 112f, 3f, p)
+            drawText("2+3", 90f, 115f, p)
+        }
+        assertFalse(sum(false).requiresLayoutReview)
+        assertTrue(sum(true).requiresLayoutReview)
+        assertFalse(sample { p -> drawRect(1f, 1f, 599f, 154f, p) }.requiresLayoutReview)
+    }
+
     @Test fun layout() {
         assertEquals(InkReadingIssue.EMPTY, failure { sample {} })
         assertEquals(InkReadingIssue.MULTIPLE_LINES, failure {

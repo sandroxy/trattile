@@ -46,8 +46,7 @@ public struct InkLine: Sendable {
         var top = h, bottom = -1, left = w, right = -1
         var filled = 0
         var rows = [Bool](repeating: false, count: h)
-        var low = [Int](repeating: -1, count: w)
-        var high = [Int](repeating: h, count: w)
+        var columns = [Bool](repeating: false, count: w)
         for y in 0..<h {
             for x in 0..<w where gray[y * w + x] < 250 {
                 filled += 1
@@ -55,8 +54,7 @@ public struct InkLine: Sendable {
                 bottom = max(y, bottom)
                 left = min(x, left)
                 right = max(x, right)
-                low[x] = y
-                high[x] = min(y, high[x])
+                columns[x] = true
                 rows[y] = true
             }
         }
@@ -73,27 +71,13 @@ public struct InkLine: Sendable {
             }
         }
         guard width <= 32 * height else { throw InkReadingIssue.tooWide }
-        var start = left
-        for x in left...(right + 1) where x > right || low[x] < 0 {
-            if !review, start < x {
-                let upper = high[start..<x].min()!, lower = low[start..<x].max()!
-                // A raised cluster, a detached dot or a long gap needs visual interpretation.
-                if lower < bottom - height / 3 || upper > top + 2 * height / 3 { review = true }
-                // Separated bands can be a division sign, equality or stacked notation.
-                var blank = 0
-                for y in upper...lower {
-                    let offset = y * w
-                    let present = (start..<x).contains { gray[offset + $0] < 250 }
-                    blank = present ? 0 : blank + 1
-                    if blank >= max(2, height / 24) { review = true; break }
-                }
-            }
-            start = x + 1
-        }
         gap = 0
-        for column in low[left...right] {
-            gap = column < 0 ? gap + 1 : 0
+        for occupied in columns[left...right] {
+            gap = occupied ? 0 : gap + 1
             if gap > height { review = true }
+        }
+        if !review {
+            review = hasDetachedInk(&gray, width: w, row: top + 2 * height / 3, filled: filled)
         }
         let padding = max(2, height / 8)
         let size = CGSize(width: width + 2 * padding, height: height + 2 * padding)
@@ -107,5 +91,37 @@ public struct InkLine: Sendable {
             image.draw(at: CGPoint(x: padding - left, y: padding - top))
         }
         return (result, review, filled * 7 < width * height)
+    }
+
+    // A raised mark can overlap the base in both projections. Follow actual ink
+    // from the lower third of the line using eight-connected horizontal runs.
+    // Only the scratch mask is consumed. The caller has ruled out edge contact.
+    private static func hasDetachedInk(_ gray: inout [UInt8], width: Int, row: Int, filled: Int) -> Bool {
+        var pending = [Int]()
+        var remaining = filled
+        let neighbors = [-width, width]
+        for seed in (row * width)..<((row + 1) * width) where gray[seed] < 250 {
+            pending.append(seed)
+            while let point = pending.popLast() {
+                guard gray[point] < 250 else { continue }
+                var left = point, right = point
+                while gray[left - 1] < 250 { left -= 1 }
+                while gray[right + 1] < 250 { right += 1 }
+                for i in left...right { gray[i] = 255 }
+                remaining -= right - left + 1
+                for offset in neighbors {
+                    var inside = false
+                    for i in (left - 1 + offset)...(right + 1 + offset) {
+                        if gray[i] < 250 && !inside {
+                            // Bound scratch space even for a highly fragmented selection.
+                            if pending.count == 2 * width { return true }
+                            pending.append(i)
+                        }
+                        inside = gray[i] < 250
+                    }
+                }
+            }
+        }
+        return remaining != 0
     }
 }
