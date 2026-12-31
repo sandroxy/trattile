@@ -261,12 +261,36 @@ class InkPalette @JvmOverloads constructor(
                 }
             }
         }
+        fun width() = if (erasing) eraser.diameter else pen.width
+        fun widthTenths() = (width() * 10).roundToInt()
+        fun resize(tenths: Int) {
+            val size = tenths.coerceIn(5, 2560) / 10f
+            if (erasing) eraser = eraser.copy(diameter = size) else pen = pen.copy(width = size)
+        }
         fun slider(name: String, limit: Int, show: () -> Boolean, read: () -> Int,
-                   format: () -> String, change: (Int) -> Unit) {
+                   format: () -> String, fineWidth: Boolean = false, change: (Int) -> Unit) {
             val bar = row()
             val value = title("")
             fun label() = listOf(name, format()).joinToString(" ")
+            val steps = mutableListOf<() -> Unit>()
+            fun updateSteps() = steps.forEach { it() }
+            fun step(delta: Int) {
+                val increase = delta > 0
+                val control = button(if (increase) "+" else "−", { false }) {
+                    resize(widthTenths() + delta)
+                }.apply {
+                    textSize = 21f
+                    contentDescription = if (increase) text("Increase width by 0.1", "加宽 0.1")
+                        else text("Decrease width by 0.1", "减窄 0.1")
+                }
+                bar.addView(control, dp(48), dp(48))
+                steps.add {
+                    control.isEnabled = if (increase) widthTenths() < 2560 else widthTenths() > 5
+                    control.alpha = if (control.isEnabled) 1f else 0.4f
+                }
+            }
             bar.item(value, weight = 1.2f)
+            if (fineWidth) step(-1)
             val seek = SeekBar(context).apply {
                 contentDescription = name
                 max = limit
@@ -276,23 +300,27 @@ class InkPalette @JvmOverloads constructor(
                     override fun onStartTrackingTouch(view: SeekBar) = Unit
                     override fun onStopTrackingTouch(view: SeekBar) = Unit
                     override fun onProgressChanged(view: SeekBar, n: Int, user: Boolean) {
-                        if (user) { change(n); value.text = label(); sample.update(if (erasing) eraser else pen) }
+                        if (!user) return
+                        change(n)
+                        value.text = label()
+                        sample.update(if (erasing) eraser else pen)
+                        if (fineWidth) updateSteps()
                     }
                 })
             }
             bar.item(seek, weight = 2f)
+            if (fineWidth) step(1)
             refreshers.add {
+                updateSteps()
                 bar.visibility = if (show()) View.VISIBLE else View.GONE
                 value.text = label()
                 seek.progress = read()
             }
         }
-        fun width() = if (erasing) eraser.diameter else pen.width
         slider(text("Width", "宽度"), 512, { erasing || (extended && guide != InkGuide.LASSO) },
             { (sqrt((width() - 0.5f) / 255.5f) * 512).roundToInt() },
-            { (width() * 10).roundToInt().div(10f).toString() }) {
-            val size = 0.5f + 255.5f * it * it / (512f * 512)
-            if (erasing) eraser = eraser.copy(diameter = size) else pen = pen.copy(width = size)
+            { (widthTenths() / 10f).toString() }, fineWidth = true) {
+            resize((5f + 2555f * it * it / (512f * 512)).roundToInt())
         }
         if (extended) {
             fun percent() = maxOf(1, ((pen.argb ushr 24) / 2.55).roundToInt())
@@ -351,7 +379,7 @@ class InkPalette @JvmOverloads constructor(
         private val batch = MutableStrokeInputBatch().apply {
             repeat(81) { i ->
                 add(InputToolType.STYLUS, 20f + i * 3.5f, 32f + 11f * sin((i - 40) * 0.13f), i * 4L,
-                    pressure = 0.3f + i * 0.008f, tiltRadians = 0.4f, orientationRadians = 1.1f)
+                    pressure = 0.04f + i * 0.011f, tiltRadians = 0.4f, orientationRadians = 1.1f)
             }
         }
         init { background = background(0xfff8f9ff.toInt(), 12) }
@@ -371,7 +399,8 @@ class InkPalette @JvmOverloads constructor(
             }
             val scale = 320f / editor.committed.page.width
             val size = (pen.width * scale).coerceIn(0.75f, 34f)
-            mark = InkMark(Stroke(pen.copy(width = size).brush(), batch), pen.kind, pressureTip = pen.kind == InkBrush.PEN)
+            val tip = if (pen.kind == InkBrush.PEN) PressureTip.RESPONSIVE else null
+            mark = InkMark(Stroke(pen.copy(width = size).brush(), batch), pen.kind, pressureTip = tip)
             invalidate()
         }
         override fun onDraw(canvas: Canvas) {

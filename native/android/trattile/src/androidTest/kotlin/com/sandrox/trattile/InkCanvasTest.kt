@@ -970,7 +970,7 @@ class InkCanvasTest {
                 } finally { event.recycle() }
             }
             val mark = InkMark(contact.stroke.toImmutable(), brush, pressureTip = contact.pressureTip)
-            if (contact.pressureTip) {
+            if (contact.pressureTip != null) {
                 val preview = Bitmap.createBitmap(640, 240, Bitmap.Config.ARGB_8888)
                 Canvas(preview).drawPath(contact.tip!!.path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
                     .apply { color = tool.argb })
@@ -994,7 +994,7 @@ class InkCanvasTest {
         assertTrue(light > 0f && medium > light + 1f && heavy > medium + 1f)
         for (control in listOf(trace(InkBrush.PEN, false), trace(InkBrush.MONOLINE, true),
             InkMark(pen.stroke, InkBrush.PEN))) {
-            assertFalse(control.pressureTip)
+            assertNull(control.pressureTip)
             assertTrue(widths(control).all { abs(it - 9f) < 0.5f })
         }
         val sweep = Sweep(listOf(floatArrayOf(295f, 80f, 325f, 80f, 325f, 160f, 295f, 160f)))
@@ -1002,6 +1002,38 @@ class InkCanvasTest {
         val after = widths(cut)
         assertEquals(0f, after[1])
         assertEquals(heavy, after[2], 0.3f)
+    }
+
+    @Test fun lightPressureHasRoomToVaryWithoutChangingOldRoundPenDrafts() {
+        val pen = InkTool.Pen(9f, Color.BLACK, InkBrush.PEN)
+        val batch = androidx.ink.strokes.MutableStrokeInputBatch()
+        val pressures = listOf(0f, 0.05f, 0.12f, 0.18f, 0.36f, 1f)
+        pressures.forEachIndexed { index, p ->
+            repeat(5) { step ->
+                val point = index * 5 + step
+                batch.add(androidx.ink.brush.InputToolType.STYLUS, 10f + point * 10f, 30f, point * 5L, pressure = p)
+            }
+        }
+        val stroke = androidx.ink.strokes.Stroke(pen.brush(), batch)
+        val surface = InkPage("tip", "a", 300, 60)
+        fun widths(profile: PressureTip): List<Float> {
+            val mark = InkMark(stroke, pen.kind, pressureTip = profile)
+            val before = InkSnapshot(surface, 1, listOf(mark))
+            val after = InkSnapshot.restore(surface, before.draft())
+            assertEquals(profile, after.strokes.single().pressureTip)
+            val image = after.render(1200, 240)
+            assertTrue(before.render(1200, 240).sameAs(image))
+            return pressures.indices.map { i ->
+                (0 until 240).sumOf { y -> Color.alpha(image.getPixel(120 + 200 * i, y)) } / (255f * 4)
+            }
+        }
+        val linear = widths(PressureTip.LINEAR)
+        pressures.forEachIndexed { i, p -> assertEquals(9f * (0.48f + 0.84f * p), linear[i], 0.45f) }
+        val response = widths(PressureTip.RESPONSIVE)
+        assertTrue(response.first() > 0f && response.zipWithNext().all { (a, b) -> a < b })
+        assertTrue(response[3] - response[1] > 2f)
+        assertTrue(response[4] - response[2] > 2.4f)
+        assertEquals(linear.last(), response.last(), 0.1f)
     }
 
     @Test fun brushFamiliesAndSharedSweepRoundTrip() = editing {

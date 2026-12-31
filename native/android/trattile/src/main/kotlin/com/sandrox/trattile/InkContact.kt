@@ -48,8 +48,10 @@ internal class InkContact(
     val pressure = pen != null && reports(MotionEvent.AXIS_PRESSURE)
     private val tilt = pen != null && reports(MotionEvent.AXIS_TILT)
     private val orientation = pen != null && reports(MotionEvent.AXIS_ORIENTATION)
-    val pressureTip = pressure && pen?.kind == InkBrush.PEN
-    val tip = if (tool is InkTool.Pen && (tool.kind.shaped || pressureTip)) TipPath(tool.kind, tool.width) else null
+    val pressureTip = if (pressure && pen?.kind == InkBrush.PEN) PressureTip.RESPONSIVE else null
+    val tip = if (tool is InkTool.Pen && (tool.kind.shaped || pressureTip != null)) {
+        TipPath(tool.kind, tool.width, pressureTip)
+    } else null
     private var lastEventTime = -1L
     private var lastTime = -1L
     private var lastX = Float.NaN

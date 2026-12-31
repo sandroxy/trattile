@@ -14,8 +14,6 @@ import java.util.zip.CRC32
 internal object InkDraft {
     private const val PLAIN = 0x54524101
     private const val EDITABLE = 0x54524102
-    // An explicit rendering profile keeps existing pressure pen samples on their original brush.
-    private const val ROUND_PRESSURE_TIP = 6
     private const val MAX_BYTES = 16 * 1024 * 1024
     private const val MAX_STROKES = 4096
     private const val MAX_SAMPLES = 400000
@@ -56,7 +54,7 @@ internal object InkDraft {
             writeInt(snapshot.strokeCount)
             for (stroke in snapshot.strokes) {
                 val inputs = stroke.inputs
-                writeByte(if (stroke.pressureTip) ROUND_PRESSURE_TIP else stroke.kind.code)
+                writeByte(stroke.pressureTip?.code ?: stroke.kind.code)
                 writeFloat(stroke.x)
                 writeFloat(stroke.y)
                 writeInt(stroke.cuts.size)
@@ -114,8 +112,9 @@ internal object InkDraft {
                 var budget = MAX_SAMPLES
                 val strokes = List(count) {
                     val code = if (format == PLAIN) InkBrush.PEN.code else readUnsignedByte()
-                    val pressureTip = code == ROUND_PRESSURE_TIP
-                    val kind = if (pressureTip) InkBrush.PEN else InkBrush.entries.find { it.code == code } ?: invalid()
+                    val pressureTip = PressureTip.entries.find { it.code == code }
+                    val kind = if (pressureTip != null) InkBrush.PEN else
+                        InkBrush.entries.find { it.code == code } ?: invalid()
                     val dx = if (format == PLAIN) 0f else coordinate()
                     val dy = if (format == PLAIN) 0f else coordinate()
                     val n = if (format == PLAIN) 0 else bounded(0, minOf(cuts, sweeps.size))
@@ -140,7 +139,7 @@ internal object InkDraft {
                         if (x !in -65536f..65536f || y !in -65536f..65536f || time !in 0..86400000L) invalid()
                         val length = readFloat()
                         val pressure = readFloat()
-                        if (pressureTip && (type != InputToolType.STYLUS || pressure !in 0f..1f)) invalid()
+                        if (pressureTip != null && (type != InputToolType.STYLUS || pressure !in 0f..1f)) invalid()
                         batch.add(type, x, y, time, length, pressure, readFloat(), readFloat())
                     }
                     var mark = InkMark(Stroke(pen.brush(), batch), kind, dx, dy, pressureTip = pressureTip)

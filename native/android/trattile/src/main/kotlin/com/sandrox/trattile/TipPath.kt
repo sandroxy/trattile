@@ -6,10 +6,22 @@ import androidx.ink.strokes.StrokeInput
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** Draft codes are stable. A new response must never reshape a saved stroke. */
+internal enum class PressureTip(val code: Int) {
+    LINEAR(6), RESPONSIVE(7);
+
+    fun scale(pressure: Float): Float = when (this) {
+        LINEAR -> 0.48f + pressure * 0.84f
+        // Give light contact more range without tuning to a device or adapting mid-stroke.
+        RESPONSIVE -> 0.36f + 1.2f * pressure / (pressure + 0.25f)
+    }
+}
+
 /** Sweep an elliptic tip along the samples. Use one winding fill, including at overlaps. */
 internal class TipPath(
     private val kind: InkBrush,
     private val width: Float,
+    private val pressureTip: PressureTip?,
     private val visit: ((Path) -> Boolean)? = null
 ) {
     val path = Path()
@@ -20,7 +32,7 @@ internal class TipPath(
     fun add(x: Float, y: Float, pressure: Float, tilt: Float, orientation: Float): Boolean {
         val side = kind == InkBrush.SHADING
         val angle = if (side && orientation >= 0) orientation else -0.56f
-        val force = if (pressure >= 0) 0.48f + pressure * 0.84f else 1f
+        val force = if (pressure >= 0) (pressureTip ?: PressureTip.LINEAR).scale(pressure) else 1f
         val radius = width * force * 0.5f
         val major = if (side) radius * (1f + 2.2f * sin(tilt.coerceAtLeast(0f))) else radius
         val minor = when (kind) {
@@ -87,10 +99,10 @@ internal class TipPath(
         // All parts wind in the same direction. Test their coverage independently to avoid
         // Boolean operations over hundreds of nearly coincident contours at a turn or pause.
         // Each part is scratch space and must not be retained by the caller.
-        fun anyPart(stroke: Stroke, kind: InkBrush, check: (Path) -> Boolean): Boolean =
-            TipPath(kind, stroke.brush.size, check).trace(stroke)
+        fun anyPart(stroke: Stroke, kind: InkBrush, pressureTip: PressureTip?, check: (Path) -> Boolean): Boolean =
+            TipPath(kind, stroke.brush.size, pressureTip, check).trace(stroke)
 
-        fun outline(stroke: Stroke, kind: InkBrush): Path =
-            TipPath(kind, stroke.brush.size).apply { trace(stroke) }.path
+        fun outline(stroke: Stroke, kind: InkBrush, pressureTip: PressureTip?): Path =
+            TipPath(kind, stroke.brush.size, pressureTip).apply { trace(stroke) }.path
     }
 }

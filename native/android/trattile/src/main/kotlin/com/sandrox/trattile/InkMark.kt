@@ -66,14 +66,14 @@ internal class InkMark(
     val y: Float = 0f,
     val cuts: List<Cut> = emptyList(),
     private val outline: Path? = null,
-    val pressureTip: Boolean = false,
+    val pressureTip: PressureTip? = null,
     private val visibleTipBounds: RectF? = null
 ) {
-    private val shaped = kind.shaped || pressureTip
+    private val shaped = kind.shaped || pressureTip != null
     val inputs get() = stroke.inputs
     val brush get() = stroke.brush
     private val shape by lazy {
-        outline ?: if (shaped) TipPath.outline(stroke, kind) else Sweep.outline(stroke.shape).path
+        outline ?: if (shaped) TipPath.outline(stroke, kind, pressureTip) else Sweep.outline(stroke.shape).path
     }
     val bounds = when {
         visibleTipBounds != null -> RectF(visibleTipBounds)
@@ -102,7 +102,7 @@ internal class InkMark(
             area.bounds(box)
         }
         val partBox = RectF()
-        return TipPath.anyPart(stroke, kind) { part ->
+        return TipPath.anyPart(stroke, kind, pressureTip) { part ->
             RectF.intersects(part.bounds(partBox), box) && hits(part, area)
         }
     }
@@ -136,7 +136,7 @@ internal class InkMark(
     private fun remainingBounds(masks: List<Cut>): RectF {
         val result = RectF()
         val box = RectF()
-        TipPath.anyPart(stroke, kind) { part ->
+        TipPath.anyPart(stroke, kind, pressureTip) { part ->
             part.bounds(box)
             if (!box.isEmpty && !result.contains(box)) {
                 for (mask in masks) {
