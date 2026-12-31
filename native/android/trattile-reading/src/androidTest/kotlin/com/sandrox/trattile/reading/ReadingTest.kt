@@ -85,6 +85,25 @@ class ReadingTest {
         }
     }
 
+    @Test fun disconnectedMarksAndTruncatedInkRequireReview() {
+        for (width in listOf(5f, 9f)) {
+            fun expression(dots: Boolean) = sample { p ->
+                p.strokeWidth = width
+                p.strokeCap = Paint.Cap.ROUND
+                drawText("8", 16f, 115f, p)
+                drawLine(104f, 81f, 156f, 81f, p)
+                if (dots) {
+                    drawPoint(130f, 60f, p)
+                    drawPoint(130f, 102f, p)
+                } else drawLine(130f, 60f, 130f, 102f, p)
+                drawText("2", 188f, 115f, p)
+            }
+            assertTrue(expression(true).requiresLayoutReview)
+            assertFalse(expression(false).requiresLayoutReview)
+        }
+        assertTrue(sample { p -> drawRect(0f, 30f, 40f, 110f, p) }.requiresLayoutReview)
+    }
+
     @Test fun layout() {
         assertEquals(InkReadingIssue.EMPTY, failure { sample {} })
         assertEquals(InkReadingIssue.MULTIPLE_LINES, failure {

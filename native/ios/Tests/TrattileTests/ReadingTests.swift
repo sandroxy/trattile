@@ -59,6 +59,17 @@ final class ReadingTests: XCTestCase {
         }
     }
 
+    func testDisconnectedMarksAndTruncatedInkRequireReview() throws {
+        let base = [stroke([(20, 20), (20, 110)]), stroke([(52, 65), (110, 65)]),
+                    stroke([(146, 20), (146, 110)])]
+        let dots = [stroke([(81, 40), (81, 41)]), stroke([(81, 90), (81, 91)])]
+        let plus = snapshot(base + [stroke([(81, 40), (81, 90)])])
+        let rect = CGRect(x: 0, y: 0, width: 195, height: 142)
+        XCTAssertTrue(try InkLine(snapshot: snapshot(base + dots), region: rect).requiresLayoutReview)
+        XCTAssertFalse(try InkLine(snapshot: plus, region: rect).requiresLayoutReview)
+        XCTAssertTrue(try InkLine(snapshot: plus, region: rect.offsetBy(dx: 20, dy: 0)).requiresLayoutReview)
+    }
+
     func testReviewRaisedCharactersAndRejectSeparateRows() throws {
         let base = stroke([(20, 20), (20, 110)])
         let raised = stroke([(60, 20), (60, 53)])

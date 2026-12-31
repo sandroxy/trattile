@@ -58,7 +58,9 @@ public struct InkLine: Sendable {
         }
         guard bottom >= top else { throw InkReadingIssue.empty }
         let width = right - left + 1, height = bottom - top + 1
-        var gap = 0, review = false
+        // An edge contact can be a clipped digit. Never infer the missing content.
+        var review = left == 0 || right == w - 1 || top == 0 || bottom == h - 1
+        var gap = 0
         for y in top...bottom {
             if rows[y] { gap = 0; continue }
             gap += 1
@@ -69,10 +71,18 @@ public struct InkLine: Sendable {
         guard width <= 32 * height else { throw InkReadingIssue.tooWide }
         var start = left
         for x in left...(right + 1) where x > right || low[x] < 0 {
-            if start < x {
+            if !review, start < x {
                 let upper = high[start..<x].min()!, lower = low[start..<x].max()!
                 // A raised cluster, a detached dot or a long gap needs visual interpretation.
                 if lower < bottom - height / 3 || upper > top + 2 * height / 3 { review = true }
+                // Separated bands can be a division sign, equality or stacked notation.
+                var blank = 0
+                for y in upper...lower {
+                    let offset = y * w
+                    let present = (start..<x).contains { gray[offset + $0] < 250 }
+                    blank = present ? 0 : blank + 1
+                    if blank >= max(2, height / 24) { review = true; break }
+                }
             }
             start = x + 1
         }

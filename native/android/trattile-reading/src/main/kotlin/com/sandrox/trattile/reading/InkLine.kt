@@ -33,6 +33,7 @@ class InkLine private constructor(
             val low = IntArray(w) { -1 }
             val high = IntArray(w) { h }
             val rows = BooleanArray(h)
+            val occupied = BooleanArray(w * h)
             val row = IntArray(w)
             var left = w
             var right = -1
@@ -48,6 +49,7 @@ class InkLine private constructor(
                     left = minOf(left, x)
                     right = maxOf(right, x)
                     rows[y] = true
+                    occupied[y * w + x] = true
                     high[x] = minOf(y, high[x])
                     low[x] = y
                 }
@@ -63,7 +65,9 @@ class InkLine private constructor(
                 }
             }
             if (width > 32 * height) throw InkReadingException(InkReadingIssue.TOO_WIDE)
-            var review = false
+            // An edge contact can be a clipped digit. Never infer the missing content.
+            var review = left == 0 || right == w - 1 || top == 0 || bottom == h - 1
+            var start = left
             var upper = h
             var lower = -1
             gap = 0
@@ -74,7 +78,22 @@ class InkLine private constructor(
                     gap = 0
                 } else {
                     // Raised clusters, detached dots and long gaps can change the meaning.
-                    if (lower >= 0 && (lower < bottom - height / 3 || upper > top + 2 * height / 3)) review = true
+                    if (!review && lower >= 0) {
+                        review = lower < bottom - height / 3 || upper > top + 2 * height / 3
+                        // Separate bands within the same column group can be the two dots
+                        // of a division sign, an equals sign or stacked notation.
+                        var blank = 0
+                        for (y in upper..lower) {
+                            val offset = y * w
+                            val present = (start until x).any { occupied[offset + it] }
+                            blank = if (present) 0 else blank + 1
+                            if (blank >= maxOf(2, height / 24)) {
+                                review = true
+                                break
+                            }
+                        }
+                    }
+                    start = x + 1
                     upper = h
                     lower = -1
                     if (++gap > height) review = true
