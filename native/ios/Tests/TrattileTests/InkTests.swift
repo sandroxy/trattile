@@ -502,6 +502,35 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(pad.canvas.committed.revision, 1)
     }
 
+    @MainActor func testRejectedContactSettlesBeforeTheNextCommand() async throws {
+        let saved = InkSnapshot(page: page, revision: 7, drawing: PKDrawing(strokes: [line()]))
+        let editor = InkCanvas(initial: saved)
+        let other = InkCanvas(initial: saved)
+        let old = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        let native = try XCTUnwrap(other.subviews.compactMap { $0 as? PKCanvasView }.first)
+        for view in [editor, other] {
+            view.penBegan()
+            view.penEnded(cancelled: false)
+        }
+        native.delegate = nil
+        native.drawing = PKDrawing(strokes: saved.drawing.strokes + [line(y: 202)])
+        try await Task.sleep(nanoseconds: 3_400_000_000)
+        XCTAssertTrue(other.state.isSettling)
+        XCTAssertNil(other.lastInputIssue)
+        XCTAssertEqual(native.drawing.strokes.count, 2)
+        other.drawingChanged(native.drawing)
+        XCTAssertEqual(other.committed.strokeCount, 2)
+        XCTAssertFalse(editor.state.isSettling)
+        XCTAssertEqual(editor.lastInputIssue?.cause, .confirmationTimeout)
+        XCTAssertNil(editor.lastInputIssue?.edit)
+        XCTAssertEqual(editor.lastInputIssue?.pendingCount, 1)
+        XCTAssertNil(old.delegate)
+        var revision: Int?
+        editor.finish { revision = try? $0.get().revision }
+        XCTAssertEqual(revision, 7)
+        XCTAssertEqual(editor.committed.drawing, saved.drawing)
+    }
+
     @MainActor func testClearAfterUnmatchedToolEndRemainsEditable() async throws {
         let saved = InkSnapshot(page: page, revision: 1, drawing: PKDrawing(strokes: [line()]))
         let editor = InkCanvas(initial: saved)

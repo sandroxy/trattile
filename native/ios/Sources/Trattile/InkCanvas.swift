@@ -59,6 +59,7 @@ private final class WritingSurface: PKCanvasView {
     private var cancelling = false
     private var waiting: (edit: Edit, completion: Completion)?
     private var timeout: DispatchWorkItem?
+    private var confirmationDeadline: DispatchTime?
     public enum Edit: String { case finish, undo, redo, clear }
 
     /// A single session-local event for troubleshooting. No coordinates, timings or drawing data.
@@ -232,6 +233,10 @@ private final class WritingSurface: PKCanvasView {
     func penBegan() {
         guard !interrupted, !contact, shapes.isHidden else { return }
         lastEndMayCancel = false
+        if waiting == nil {
+            timeout?.cancel()
+            timeout = nil
+        }
         contact = true
         notify()
     }
@@ -261,6 +266,7 @@ private final class WritingSurface: PKCanvasView {
             }
         } else {
             released += 1
+            confirmationDeadline = .now() + 3
         }
         reconcile()
     }
@@ -381,20 +387,30 @@ private final class WritingSurface: PKCanvasView {
         guard !contact, !shapes.isDrawing else { return completion(.failure(.activeInput)) }
         guard waiting == nil, previewSource == nil else { return completion(.failure(.busy)) }
         waiting = (edit, completion)
-        if released > 0 {
-            let deadline = DispatchWorkItem { [weak self] in self?.confirmationExpired() }
-            timeout = deadline
-            // An explicit clear may discard a contact. Other edits require confirmation.
-            let grace: TimeInterval = edit == .clear ? 0.4 : 3
-            DispatchQueue.main.asyncAfter(deadline: .now() + grace, execute: deadline)
+        if edit == .clear, released > 0 {
+            // Only an explicit clear can shorten an active confirmation window.
+            timeout?.cancel()
+            timeout = nil
+            confirmationDeadline = min(confirmationDeadline ?? .distantFuture, .now() + 0.4)
         }
         settle()
     }
 
     private func confirmationExpired() {
-        guard let request = waiting, released > 0 else { return }
-        lastInputIssue = InputIssue(cause: .confirmationTimeout, edit: request.edit, pendingCount: released)
         timeout = nil
+        guard released > 0, !contact, !shapes.isDrawing, !interrupted else { return }
+        // An unmatched tool end can be a rejected contact. Only retire it while
+        // idle if the native canvas still exactly matches the committed ink.
+        // Never accept an unconfirmed append, or issue a command on the user's behalf.
+        if waiting == nil {
+            guard observed == nil, surface.drawing == committed.drawing else { return }
+        }
+        lastInputIssue = InputIssue(cause: .confirmationTimeout, edit: waiting?.edit, pendingCount: released)
+        guard let request = waiting else {
+            replaceInputSurface()
+            notify()
+            return
+        }
         replaceInputSurface()
         if request.edit == .clear {
             settle()
@@ -422,6 +438,7 @@ private final class WritingSurface: PKCanvasView {
         surface.drawingGestureRecognizer.removeTarget(self, action: #selector(gestureChanged))
         surface.removeFromSuperview()
         surface = WritingSurface()
+        confirmationDeadline = nil
         observed = nil
         released = 0
         lastEndMayCancel = false
@@ -429,13 +446,20 @@ private final class WritingSurface: PKCanvasView {
     }
 
     private func settle() {
+        if released == 0 {
+            timeout?.cancel()
+            timeout = nil
+            confirmationDeadline = nil
+        } else if !contact, timeout == nil, let deadline = confirmationDeadline {
+            let work = DispatchWorkItem { [weak self] in self?.confirmationExpired() }
+            timeout = work
+            DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
+        }
         guard !contact, released == 0, let request = waiting else {
             configureInput()
             notify()
             return
         }
-        timeout?.cancel()
-        timeout = nil
         waiting = nil
         let before = committed.revision
         switch request.edit {
@@ -460,6 +484,7 @@ private final class WritingSurface: PKCanvasView {
         released = 0
         timeout?.cancel()
         timeout = nil
+        confirmationDeadline = nil
         let request = waiting
         waiting = nil
         inputNeedsUpdate = true
