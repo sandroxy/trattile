@@ -38,10 +38,19 @@ public enum InkReader {
             }
         }
         #endif
-        let result: InkReading
-        do { result = try recognize(line.image, languages: languages) }
-        catch InkReadingIssue.noResult where line.image.size.height > 180 {
+        return try vision(line, languages: languages, includeLatinAlternatives: includeLatinAlternatives,
+                          recognize: recognize)
+    }
+
+    static func vision(_ line: InkLine, languages: [String], includeLatinAlternatives: Bool,
+                       recognize: (UIImage, [String]) throws -> InkReading) throws -> InkReading {
+        func attempt(_ image: UIImage) throws -> InkReading? {
             try Task.checkCancellation()
+            do { return try recognize(image, languages) }
+            catch InkReadingIssue.noResult { return nil }
+        }
+        var result = try attempt(line.image)
+        if result == nil && line.image.size.height > 180 {
             // Large, sparse handwriting can miss Vision's line detector. Retry one smaller
             // copy of exactly the same region, only if there was no candidate at all.
             let size = CGSize(width: max(1, (line.image.size.width * 120 / line.image.size.height).rounded(.down)),
@@ -53,34 +62,47 @@ public enum InkReader {
                 context.cgContext.interpolationQuality = .high
                 line.image.draw(in: CGRect(origin: .zero, size: size))
             }
-            result = try recognize(reduced, languages: languages)
+            result = try attempt(reduced)
         }
         try Task.checkCancellation()
-        // A mixed-language request can mistake separated symbols for a single ideograph.
-        // Keep its first choice intact. Only add independently detected options for review.
-        guard includeLatinAlternatives, line.isSparse, languages.contains("en-US"),
-              line.image.size.height > 180, line.image.size.width <= 10 * line.image.size.height else { return result }
+        let primary = result?.candidates.first
+        let han = primary?.unicodeScalars.filter { (0x3400...0x9fff).contains($0.value) }.count ?? 0
+        // A Latin-only pass over Chinese can invent a numerical expression.
+        // Keep single-glyph ambiguity eligible for the symbol pass (e.g. a plus).
+        guard includeLatinAlternatives, line.isSparse, languages.contains("en-US"), han < 2,
+              line.image.size.height > 180, line.image.size.width <= 10 * line.image.size.height else {
+            guard let result else { throw InkReadingIssue.noResult }
+            return result
+        }
         for radius in 1...2 {
             try Task.checkCancellation()
             let emphasized = emphasizingFineInk(line.image, radius: radius)
             do {
-                let extra = try recognize(emphasized, languages: ["en-US"])
+                let extra = try recognize(emphasized, ["en-US"])
                 try Task.checkCancellation()
-                var values = [result.candidates[0]]
+                guard let result, let primary else { return extra }
+                var values = [primary]
                 for candidate in extra.candidates + result.candidates where !values.contains(candidate) && values.count < 3 {
                     values.append(candidate)
                 }
                 return InkReading(candidates: values, source: .vision, languages: languages)
             } catch InkReadingIssue.noResult { continue }
-              catch is InkReadingIssue { break }
+              catch let issue as InkReadingIssue {
+                guard let result else { throw issue }
+                return result
+            }
         }
         try Task.checkCancellation()
+        guard let result else { throw InkReadingIssue.noResult }
         return result
     }
 
     /// Downsample once with a bounded diamond-shaped dilation. No segmentation or substitution.
     private static func emphasizingFineInk(_ image: UIImage, radius: Int) -> UIImage {
-        let width = Int(120 * image.size.width / image.size.height)
+        // Give narrow, sparse groups more horizontal separation in the optional
+        // pass. The displayed crop and the primary reading are unchanged.
+        let aspect = image.size.width / image.size.height
+        let width = max(1, Int(120 * aspect * (aspect < 2 ? 1.2 : 1)))
         let size = CGSize(width: width + 32, height: 152)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -91,7 +113,7 @@ public enum InkReader {
             context.cgContext.interpolationQuality = .high
             for dx in (-radius)...radius {
                 for dy in (-radius)...radius where abs(dx) + abs(dy) <= radius {
-                    image.draw(in: CGRect(x: 16 + dx, y: 16 + dy, width: max(1, width), height: 120),
+                    image.draw(in: CGRect(x: 16 + dx, y: 16 + dy, width: width, height: 120),
                                blendMode: .darken, alpha: 1)
                 }
             }

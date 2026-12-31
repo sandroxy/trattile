@@ -16,7 +16,7 @@ public struct InkLine: Sendable {
     let isSparse: Bool
 
     public init(snapshot: InkSnapshot, region: CGRect, allowWholeStrokes: Bool = false) throws {
-        let rendered = try snapshot.renderRegion(region)
+        let rendered = try snapshot.renderReadingRegion(region)
         let crop = try Self.crop(rendered)
         self.region = region
         image = crop.image

@@ -78,6 +78,27 @@ public struct InkSnapshot: Sendable {
         }
     }
 
+    /// Keep the sampling scale and origin independent of blank margins. Only
+    /// tighten when every intersecting render bound fits, including a white
+    /// border. A clipped selection must retain its exact edges for review.
+    package func renderReadingRegion(_ region: CGRect) throws -> UIImage {
+        guard region.width >= 1, region.height >= 1, page.rect.contains(region) else {
+            throw InkFailure.invalidOutput
+        }
+        var bounds = CGRect.null
+        for stroke in drawing.strokes {
+            let box = stroke.renderBounds
+            guard region.intersects(box) else { continue }
+            guard region.contains(box) else { return try renderRegion(region) }
+            bounds = bounds.union(box)
+        }
+        if !bounds.isNull {
+            let frame = bounds.insetBy(dx: -3, dy: -3).integral
+            if region.contains(frame) { return try renderRegion(frame) }
+        }
+        return try renderRegion(region)
+    }
+
     /// For explicit, whole-stroke recognition only. Never pass a masked or cropped path
     /// to a stroke engine. The pixel route remains available for those selections.
     @available(iOS 17, *)

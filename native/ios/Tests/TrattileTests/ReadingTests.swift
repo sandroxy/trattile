@@ -164,6 +164,44 @@ final class ReadingTests: XCTestCase {
         }
     }
 
+    func testBlankSelectionMarginsDoNotRescaleTheSameVisibleLine() throws {
+        let ink = snapshot([stroke([(202, 80), (267, 166), (304, 210)]),
+                            stroke([(376, 100), (390, 143), (449, 216)]),
+                            stroke([(852, 90), (856, 147)])])
+        let rect = CGRect(x: 102.5, y: 54.25, width: 410.5, height: 195)
+        let a = try InkLine(snapshot: ink, region: rect)
+        let b = try InkLine(snapshot: ink, region: CGRect(x: 0, y: 0, width: 830, height: 400))
+        XCTAssertEqual(a.region, rect)
+        XCTAssertEqual(a.image.pngData(), b.image.pngData())
+        XCTAssertEqual(a.requiresLayoutReview, b.requiresLayoutReview)
+        XCTAssertTrue(try InkLine(snapshot: ink, region: CGRect(x: 242, y: 0, width: 310, height: 380)).requiresLayoutReview)
+    }
+
+    func testSparseRetryAfterTwoEmptyReadingsAndLanguageIsolation() throws {
+        let ink = snapshot([stroke([(100, 36), (103, 302)]), stroke([(610, 38), (612, 302)])])
+        let line = try InkLine(snapshot: ink, region: page.rect)
+        XCTAssertTrue(line.isSparse)
+        let languages = ["zh-Hans", "en-US"]
+        var attempts = 0
+        let fallback = try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, tags in
+            attempts += 1
+            guard tags == ["en-US"] else { throw InkReadingIssue.noResult }
+            return InkReading(candidates: ["11"], source: .vision, languages: tags)
+        }
+        XCTAssertEqual(attempts, 3)
+        XCTAssertEqual(fallback.languages, ["en-US"])
+        attempts = 0
+        let mixed = try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, tags in
+            attempts += 1
+            return InkReading(candidates: ["中文12"], source: .vision, languages: tags)
+        }
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(mixed.candidates, ["中文12"])
+        XCTAssertThrowsError(try InkReader.vision(line, languages: languages, includeLatinAlternatives: true) { _, _ in
+            throw InkReadingIssue.multipleLines
+        }) { XCTAssertEqual($0 as? InkReadingIssue, .multipleLines) }
+    }
+
     func testAlternativeReadings() async throws {
         let paths = [[(336,324),(336,648)],[(468,486),(708,486)],[(588,367),(588,605)],[(840,324),(840,648)]]
         let ink = InkSnapshot(page: try InkPage(id: "q", contentRevision: "1", width: 1200, height: 1080), revision: 4,

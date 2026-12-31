@@ -143,7 +143,7 @@ replay.play()
 
 Android 引入 `io.github.sandroxy:trattile-reading:0.1.0`（包 `com.sandrox.trattile.reading`，最低 API 24）。在宿主中创建 `InkReader(context)`，工作线程复用，退出时调用 `close()`。该组件在构建时按固定版本和 SHA-256 校验 [PP-OCRv6 small](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx) 的模型和字典，随应用安装，在设备本地通过 ONNX Runtime 推理。首次离线构建需预备 Gradle 依赖，并用 `-PtrattileModelDirectory=/path/to/model` 指向原始 `inference.onnx` 与 `inference.yml` 所在目录。只接画布或算术不会引入这些资源。应用首次使用无需登录、联网或下载模型。
 
-iOS 增加产品并导入 `TrattileReading`。默认用系统 Vision 处理选区图像，默认请求简体中文与美国英语。系统可用语言和效果可能随设备与系统版本变化。使用支持该 API 的工具链时，iOS 27 及以上可显式设置 `allowWholeStrokes: true`，尝试用 PencilKit 处理完整可见的受支持笔画。选区切过笔画、存在遮罩或不具备所需能力时仍走图像识别。对于稀疏细线，可在请求英语的前提下给 `InkReader.read` 传入 `includeLatinAlternatives: true`。它会尝试以英语再读一次适配后的图像，在原始首选项后添加候选，额外推理会增加耗时。
+iOS 增加产品并导入 `TrattileReading`。默认用系统 Vision 处理选区图像，默认请求简体中文与美国英语。系统可用语言和效果可能随设备与系统版本变化。使用支持该 API 的工具链时，iOS 27 及以上可显式设置 `allowWholeStrokes: true`，尝试用 PencilKit 处理完整可见的受支持笔画。选区切过笔画、存在遮罩或不具备所需能力时仍走图像识别。完整笔画四周留白充足时，识别图像按笔迹范围采样。对于稀疏细线，可在请求英语的前提下给 `InkReader.read` 传入 `includeLatinAlternatives: true`。额外的英语识别保留原首选，也能在常规识别无结果时独立返回候选。首选含两个或更多基本汉字或扩展 A 汉字时跳过这次额外识别。额外推理会增加耗时。
 
 先等待 `finish` 成功，再在后台处理该快照内明确选中的一行。区域使用页面坐标，需完全落在页面内。示例假设页面尺寸足够。
 
