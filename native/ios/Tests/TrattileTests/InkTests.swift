@@ -254,7 +254,9 @@ final class InkTests: XCTestCase {
         let start = ReplayFrame(snapshot: snapshot, key: .init(count: 0, scale: 1))
         XCTAssertNil(start.prefix)
         XCTAssertNil(start.active)
-        XCTAssertNil(start.reveal)
+        let middle = ReplayFrame(snapshot: snapshot, key: .init(count: 0, scale: 1, fraction: 0.9))
+        XCTAssertNil(middle.active)
+        XCTAssertNil(middle.prefix)
         let end = ReplayFrame(snapshot: snapshot, key: .init(count: 1, scale: 1))
         let result = try bounds(XCTUnwrap(end.prefix?.cgImage))
         XCTAssertGreaterThan(result.minX, 360)
@@ -334,9 +336,9 @@ final class InkTests: XCTestCase {
         window.addSubview(replay)
         replay.frame = window.bounds
         replay.layoutIfNeeded()
-        let mask = try XCTUnwrap(StrokeReveal(mark).mask(at: 0.5))
-        XCTAssertTrue(mask.contains(CGPoint(x: 350, y: 180)))
-        XCTAssertFalse(mask.contains(CGPoint(x: 1550, y: 180)))
+        let partial = try XCTUnwrap(ReplayFrame.partial(mark, fraction: 0.5))
+        XCTAssertEqual(partial.path.last?.location, CGPoint(x: 960, y: 180))
+        XCTAssertEqual(partial.path.creationDate, mark.path.creationDate)
         XCTAssertEqual(replay.durationMillis, 2320)
         for _ in 0..<50 {
             try replay.seek(toMillis: 2320)
@@ -352,6 +354,45 @@ final class InkTests: XCTestCase {
         replay.removeFromSuperview()
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertNil(layer.image)
+    }
+
+    @MainActor func testReplayHandoffKeepsInkAndRestoresPartialLoopStart() async throws {
+        let samples: [PKStrokePoint] = (0...40).map { i in
+            let x = CGFloat(180 + min(i, 40 - i) * 60)
+            let diameter: CGFloat = i > 35 ? 66 : 8
+            return PKStrokePoint(location: CGPoint(x: x, y: i <= 20 ? 120 : 170),
+                          timeOffset: Double(i) / 20, size: CGSize(width: diameter, height: diameter),
+                          opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        let turn = PKStroke(ink: PKInk(.pen, color: .black),
+                            path: PKStrokePath(controlPoints: samples, creationDate: Date()))
+        let data = InkSnapshot(page: page, revision: 0, drawing: PKDrawing(strokes: [turn, line(y: 500)]))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 960, height: 540))
+        let player = InkReplay(snapshot: data)
+        player.frame = window.bounds
+        window.addSubview(player)
+        defer { player.removeFromSuperview() }
+        player.layoutIfNeeded()
+        let base = try XCTUnwrap(player.subviews.first as? UIImageView)
+        let active = try XCTUnwrap(player.subviews.last as? UIImageView)
+        try player.setRange(fromMillis: 710, toMillis: player.durationMillis)
+        for _ in 0..<200 where active.image == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        let early = try XCTUnwrap(active.image)
+        XCTAssertLessThan(active.frame.maxY, 72)
+        XCTAssertFalse(active.isHidden)
+        try player.seek(toMillis: 2000)
+        // The worker has not replied yet. The partial stroke must still be visible.
+        XCTAssertFalse(active.isHidden)
+        XCTAssertTrue(active.image === early)
+        for _ in 0..<200 where base.image == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertNotNil(base.image)
+        XCTAssertTrue(active.isHidden)
+        player.isLooping = true
+        XCTAssertTrue(player.play())
+        player.advance(player.endMillis + 1)
+        XCTAssertNil(base.image)
+        XCTAssertFalse(active.isHidden)
+        XCTAssertTrue(active.image === early)
     }
 
     func testValidationAndEmptyPage() throws {

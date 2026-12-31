@@ -1,83 +1,74 @@
 import PencilKit
 
-/// Rasterize immutable native ink only when the completed prefix or display resolution changes.
+/// An immutable display unit. Completed ink and the partial stroke are installed together.
 struct ReplayFrame {
     struct Key: Equatable {
         let count: Int
         let scale: CGFloat
+        var fraction: Double = 0
+
+        func sharesPrefix(with other: Key) -> Bool {
+            count == other.count && scale == other.scale
+        }
     }
 
     let key: Key
     let prefix: UIImage?
     let active: UIImage?
-    let reveal: StrokeReveal?
+    let activeRect: CGRect
 
-    init(snapshot: InkSnapshot, key: Key) {
+    init(snapshot: InkSnapshot, key: Key, reusing previous: ReplayFrame? = nil) {
         self.key = key
-        let strokes = snapshot.drawing.strokes
-        func image(_ marks: [PKStroke]) -> UIImage {
+        let page = snapshot.page.rect
+        func image(_ marks: [PKStroke], _ rect: CGRect) -> UIImage {
             var result: UIImage!
             UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                result = PKDrawing(strokes: marks).image(from: snapshot.page.rect, scale: key.scale)
+                result = PKDrawing(strokes: marks).image(from: rect, scale: key.scale)
             }
             return result
         }
-        prefix = key.count == 0 ? nil : image(Array(strokes.prefix(key.count)))
-        // Do not trace masked ink, even via the motion or timing of a preview tip.
-        if key.count < strokes.count, strokes[key.count].mask == nil {
-            let stroke = strokes[key.count]
-            active = image([stroke])
-            reveal = StrokeReveal(stroke)
+        let strokes = snapshot.drawing.strokes
+        if let previous, key.sharesPrefix(with: previous.key) {
+            prefix = previous.prefix
         } else {
+            prefix = key.count == 0 ? nil : image(Array(strokes.prefix(key.count)), page)
+        }
+        // Render only samples reached by the clock. Clipping an image of the full
+        // stroke can reveal its return path or the shape of a much wider future tip.
+        guard key.fraction > 0, key.count < strokes.count,
+              let mark = Self.partial(strokes[key.count], fraction: key.fraction) else {
+            activeRect = .zero
             active = nil
-            reveal = nil
+            return
         }
+        let scale = key.scale
+        let pixels = mark.renderBounds.applying(CGAffineTransform(scaleX: scale, y: scale))
+            .insetBy(dx: -2, dy: -2).integral
+        activeRect = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)).intersection(page)
+        active = activeRect.isEmpty ? nil : image([mark], activeRect)
     }
-}
 
-/// Reveal native pixels in path order. The centerline is only a clip and never an ink source.
-struct StrokeReveal {
-    private struct Point {
-        let location: CGPoint
-        let fraction: Double
-    }
-    private var points = [Point]()
-    private(set) var width: CGFloat = 1
-
-    init(_ stroke: PKStroke) {
+    static func partial(_ stroke: PKStroke, fraction: Double) -> PKStroke? {
+        // A masked stroke appears only once complete, with its original mask.
+        guard stroke.mask == nil, fraction > 0 else { return nil }
         let path = stroke.path
-        let transform = stroke.transform
-        let scale = max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
-        guard path.count > 1, let duration = path.last?.timeOffset, duration.isFinite, duration > 0 else { return }
-        let steps = min(4096, path.count - 1)
-        for i in 0...steps {
-            let sample = path.interpolatedPoint(at: CGFloat(path.count - 1) * CGFloat(i) / CGFloat(steps))
-            let location = sample.location.applying(transform)
-            let size = max(sample.size.width, sample.size.height) * scale
-            guard location.x.isFinite, location.y.isFinite, size.isFinite, sample.timeOffset.isFinite else {
-                points.removeAll()
-                return
-            }
-            width = max(width, 2 * size)
-            points.append(Point(location: location, fraction: sample.timeOffset / duration))
+        guard path.count > 1, let duration = path.last?.timeOffset,
+              duration.isFinite, duration > 0, fraction < 1 else { return stroke }
+        let time = fraction * duration
+        var low = 0, high = path.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if path[mid].timeOffset <= time { low = mid + 1 } else { high = mid }
         }
-    }
-
-    func mask(at fraction: Double) -> CGPath? {
-        guard let first = points.first else { return nil }
-        let path = CGMutablePath()
-        path.move(to: first.location)
-        var previous = first
-        for point in points.dropFirst() {
-            if point.fraction > fraction {
-                let t = max(0, (fraction - previous.fraction) / max(0.000001, point.fraction - previous.fraction))
-                let a = previous.location, b = point.location
-                path.addLine(to: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
-                break
-            }
-            path.addLine(to: point.location)
-            previous = point
+        guard low > 0 else { return nil }
+        guard low < path.count else { return stroke }
+        var samples = Array(path.prefix(low))
+        let a = path[low - 1].timeOffset, b = path[low].timeOffset
+        if time > a, b > a {
+            samples.append(path.interpolatedPoint(at: CGFloat(low - 1) + CGFloat((time - a) / (b - a))))
         }
-        return path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        var result = stroke
+        result.path = PKStrokePath(controlPoints: samples, creationDate: path.creationDate)
+        return result
     }
 }
