@@ -79,7 +79,7 @@ On iOS, tap the current tool for a pen, stroke and partial erasers, undo and red
 
 ## iOS brushes and erasers
 
-Query `InkBrush.available` on the running system. Select a pencil with `try InkTool(penWidth: 12, argb: 0xff183458, kind: .pencil)`, a partial eraser with `try InkTool(eraserDiameter: 40, mode: .partial)` or the lasso with `InkTool.lasso`. PencilKit determines native width ranges and whole-stroke hit testing. Older systems may lack newer inks. Drafts preserve masked paths and cannot be redacted by erasing.
+Query `InkBrush.available` on the running system. Select a pencil with `try InkTool(penWidth: 12, argb: 0xff183458, kind: .pencil)`, a partial eraser with `try InkTool(eraserDiameter: 40, mode: .partial)` or the lasso with `InkTool.lasso`. PencilKit determines native width ranges and whole-stroke hit testing. On iOS 16.4 and later the partial eraser uses canvas view points, clamped to the system range. The same diameter covers a different amount of page space at different display scales. Earlier systems use the native variable-width eraser. Older systems may lack newer inks. Drafts preserve masked paths and cannot be redacted by erasing.
 
 Set `editor.showsSystemTools = true` for the system picker on an active annotation page. Observe `onToolsFrameChange` and use `toolsFrame(in:)` to avoid docked controls. Hide it during read-only previews. On iOS 18 and later it includes custom line, rectangle and ellipse tools. Gestures, hover, roll and haptics depend on the device, tool and user preferences. The compact palette suspends its Pencil gestures while the system picker is active.
 

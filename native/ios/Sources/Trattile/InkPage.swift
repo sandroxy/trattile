@@ -76,7 +76,8 @@ public enum InkBrush: CaseIterable {
 public enum EraserMode { case stroke, partial }
 public enum InkGuide: String, CaseIterable { case line, rectangle, ellipse }
 
-/// Page units and sRGB. PencilKit constrains widths to the active native tool's range.
+/// Pen widths use page units and colors use sRGB. A fixed-width eraser uses canvas view points.
+/// PencilKit constrains widths to the active native tool's range.
 public struct InkTool: Equatable {
     public let width: CGFloat
     public let argb: UInt32

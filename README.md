@@ -79,7 +79,7 @@ iOS 签名面板的工具盘提供画笔、整笔橡皮、局部橡皮、撤销�
 
 ## iOS 笔刷与橡皮
 
-用 `InkBrush.available` 获取当前系统支持的笔型。通过 `try InkTool(penWidth: 12, argb: 0xff183458, kind: .pencil)` 选择铅笔，`try InkTool(eraserDiameter: 40, mode: .partial)` 选择局部橡皮，`InkTool.lasso` 选择套索。PencilKit 控制实际可用笔宽，整笔橡皮由系统判定命中范围。低版本设备可能无法读取新版笔型。草稿保留遮罩下的轨迹，请勿用擦除给草稿脱敏。
+用 `InkBrush.available` 获取当前系统支持的笔型。通过 `try InkTool(penWidth: 12, argb: 0xff183458, kind: .pencil)` 选择铅笔，`try InkTool(eraserDiameter: 40, mode: .partial)` 选择局部橡皮，`InkTool.lasso` 选择套索。PencilKit 控制实际可用笔宽，整笔橡皮由系统判定命中范围。iOS 16.4 起，局部橡皮直径使用画布视图的点，受系统允许的范围限制。同一个直径在不同显示比例下会擦掉不同宽度的页面内容。更早的系统使用原生可变宽橡皮。低版本设备可能无法读取新版笔型。草稿保留遮罩下的轨迹，请勿用擦除给草稿脱敏。
 
 批注编辑器挂到窗口后，设置 `editor.showsSystemTools = true` 打开系统工具盘。通过 `toolsFrame(in:)` 和 `onToolsFrameChange` 避让固定工具条。切到只读预览时应关闭工具盘。iOS 18 起面板还提供直线、矩形和椭圆。手势、悬停、侧旋和触感取决于系统设置、设备与笔型。系统工具盘接管时精简工具盘让出 Pencil 手势。
 

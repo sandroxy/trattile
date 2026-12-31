@@ -637,9 +637,21 @@ final class InkTests: XCTestCase {
         palette.handle(.switchEraser, at: nil)
         editor.tool = try InkTool(eraserDiameter: 40)
         palette.handle(.switchPrevious, at: nil)
+        editor.tool = try InkTool(eraserDiameter: 48, mode: .partial)
+        palette.handle(.switchEraser, at: nil)
+        editor.tool = try InkTool()
+        palette.handle(.switchPrevious, at: nil)
+        XCTAssertEqual(palette.partialWidth, 48)
         palette.detach()
         palette.handle(.switchPrevious, at: nil)
-        XCTAssertEqual(actions, [.eraser, .pen])
+        XCTAssertEqual(actions, [.eraser, .pen, .pen, .partial])
+        editor.tool = try InkTool(eraserDiameter: 42, mode: .partial)
+        let restored = PencilPalette(canvas: editor) { actions.append($0) }
+        XCTAssertEqual(restored.partialWidth, 42)
+        editor.tool = try InkTool()
+        restored.handle(.switchEraser, at: nil)
+        XCTAssertEqual(actions.last, .partial)
+        restored.detach()
     }
 
     @MainActor func testContextualPaletteUsesThePencilHoverLocation() throws {
@@ -659,6 +671,32 @@ final class InkTests: XCTestCase {
         XCTAssertTrue(popup.sourceView === editor)
         XCTAssertEqual(popup.sourceRect.origin, tip)
         XCTAssertEqual(editor.committed.revision, 0)
+    }
+
+    @MainActor func testRestoredDrawingIgnoresUnchangedEraserEventsAndPreservesRedo() throws {
+        let mark = line()
+        let original = PKDrawing(strokes: [mark])
+        let editor = InkCanvas(initial: InkSnapshot(page: page, revision: 0, drawing: original))
+        let native = try XCTUnwrap(editor.subviews.compactMap { $0 as? PKCanvasView }.first)
+        editor.tool = try InkTool(eraserDiameter: 40, mode: .partial)
+        editor.clear { XCTAssertEqual(try? $0.get().strokeCount, 0) }
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 1) }
+        let revision = editor.committed.revision
+        editor.drawingChanged(native.drawing)
+        editor.penBegan()
+        editor.drawingChanged(PKDrawing(strokes: native.drawing.strokes))
+        editor.penEnded(cancelled: false)
+        XCTAssertEqual(editor.committed.revision, revision)
+        XCTAssertTrue(editor.state.canRedo)
+        editor.redo { XCTAssertEqual(try? $0.get().strokeCount, 0) }
+        editor.undo { XCTAssertEqual(try? $0.get().strokeCount, 1) }
+        editor.tool = try InkTool()
+        editor.penBegan()
+        editor.drawingChanged(PKDrawing(strokes: native.drawing.strokes + [line(y: 430)]))
+        editor.penEnded(cancelled: false)
+        XCTAssertFalse(editor.state.canRedo)
+        XCTAssertFalse(editor.state.interrupted)
+        XCTAssertEqual(editor.committed.strokeCount, 2)
     }
 
     @MainActor func testNativeEditingTracksMasksMovesAndMissesWithoutNewStrokes() throws {
@@ -801,7 +839,7 @@ final class InkTests: XCTestCase {
         XCTAssertFalse(surface.isRulerActive)
         XCTAssertFalse(surface.isFirstResponder)
         shortcuts.handle(.switchEraser, at: nil)
-        XCTAssertEqual(actions, [.eraser])
+        XCTAssertEqual(actions, [.partial])
         XCTAssertEqual(editor.committed.revision, 0)
     }
 

@@ -74,6 +74,7 @@ private final class WritingSurface: PKCanvasView {
     public var tool: InkTool = try! InkTool() {
         didSet {
             if !fromPicker { nativeTool = nil }
+            shortcuts?.synchronize(tool)
             inputNeedsUpdate = true
             configureInput()
             if oldValue != tool { onToolChange?(tool) }
@@ -141,7 +142,7 @@ private final class WritingSurface: PKCanvasView {
         surface.bounces = false
         surface.contentInsetAdjustmentBehavior = .never
         if #available(iOS 17.0, *) { surface.maximumSupportedContentVersion = InkBrush.version }
-        surface.drawing = committed.drawing
+        display(committed.drawing)
         surface.delegate = events
         surface.drawingGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
         insertSubview(surface, belowSubview: shapes)
@@ -226,8 +227,29 @@ private final class WritingSurface: PKCanvasView {
 
     private func display(_ drawing: PKDrawing) {
         applying = true
-        surface.drawing = drawing
+        // A restored drawing can still carry PencilKit's discarded erasure history.
+        // Start a fresh native drawing from the exact strokes, including masks and transforms.
+        surface.drawing = PKDrawing(strokes: drawing.strokes)
         applying = false
+    }
+
+    private func matchesCommitted(_ drawing: PKDrawing) -> Bool {
+        let previous = committed.drawing
+        // Drawing equality includes native edit metadata. An empty eraser pass can
+        // change it without touching any stroke and must not consume redo.
+        return drawing == previous || drawing.strokes.elementsEqual(previous.strokes) { a, b in
+            if (a as PKStrokeReference) === (b as PKStrokeReference) { return true }
+            // A new drawing can wrap the same immutable samples in new strokes.
+            guard (a.path as PKStrokePathReference) === (b.path as PKStrokePathReference),
+                  a.transform == b.transform, a.ink.inkType == b.ink.inkType, a.ink.color == b.ink.color,
+                  a.mask?.cgPath == b.mask?.cgPath, a.mask?.usesEvenOddFillRule == b.mask?.usesEvenOddFillRule
+            else { return false }
+            if #available(iOS 16, *), a.randomSeed != b.randomSeed { return false }
+            #if compiler(>=6.4)
+            if #available(iOS 27, *), a.renderGroupID != b.renderGroupID || a.renderState != b.renderState { return false }
+            #endif
+            return true
+        }
     }
 
     func penBegan() {
@@ -250,8 +272,8 @@ private final class WritingSurface: PKCanvasView {
             let edited = observed ?? surface.drawing
             observed = nil
             if cancelled || cancelling {
-                if edited != committed.drawing { display(committed.drawing) }
-            } else if edited != committed.drawing {
+                if !matchesCommitted(edited) { display(committed.drawing) }
+            } else if !matchesCommitted(edited) {
                 history.replace(edited)
             }
             settle()
@@ -276,7 +298,7 @@ private final class WritingSurface: PKCanvasView {
         if editingExisting {
             if contact {
                 observed = drawing
-            } else if drawing != committed.drawing, drawing == surface.drawing {
+            } else if drawing == surface.drawing, !matchesCommitted(drawing) {
                 // PencilKit can publish a completed mask or selection menu command after tool end.
                 history.replace(drawing)
                 notify()
@@ -403,7 +425,7 @@ private final class WritingSurface: PKCanvasView {
         // idle if the native canvas still exactly matches the committed ink.
         // Never accept an unconfirmed append, or issue a command on the user's behalf.
         if waiting == nil {
-            guard observed == nil, surface.drawing == committed.drawing else { return }
+            guard observed == nil, matchesCommitted(surface.drawing) else { return }
         }
         lastInputIssue = InputIssue(cause: .confirmationTimeout, edit: waiting?.edit, pendingCount: released)
         guard let request = waiting else {

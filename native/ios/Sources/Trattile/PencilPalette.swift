@@ -6,7 +6,7 @@ import UIKit
 @MainActor public final class PencilPalette: NSObject, UIPencilInteractionDelegate, UIPopoverPresentationControllerDelegate {
     public enum Action: CaseIterable { case pen, eraser, partial, undo, redo }
 
-    /// Preferred local eraser width in page units, kept for this session only.
+    /// Preferred local eraser diameter in PencilKit view points, kept for this session only.
     public private(set) var partialWidth: CGFloat = 36
     private var lastEraser: Action = .eraser
     private weak var canvas: InkCanvas?
@@ -17,13 +17,28 @@ import UIKit
     public init(canvas: InkCanvas, onAction: @escaping (Action) -> Void) {
         self.canvas = canvas
         handler = onAction
-        partialWidth = InkTool.eraser(for: canvas.tool, mode: .partial).width
         super.init()
+        if canvas.tool.brush != nil { partialWidth = InkTool.eraser(for: canvas.tool, mode: .partial).width }
+        synchronize(canvas.tool)
         interaction.delegate = self
         canvas.shortcuts?.detach()
         canvas.shortcuts = self
         canvas.addInteraction(interaction)
         setSystemActive(canvas.showsSystemTools)
+    }
+
+    // Follow the applied tool regardless of whether it came from the host,
+    // the system picker, a Pencil shortcut or the palette itself.
+    func synchronize(_ tool: InkTool) {
+        if tool.eraserMode == .stroke { lastEraser = .eraser }
+        if tool.eraserMode == .partial {
+            lastEraser = .partial
+            partialWidth = tool.width
+        }
+        if #available(iOS 16.4, *) {
+            let widths = InkTool.partialWidths
+            partialWidth = min(widths.upperBound, max(widths.lowerBound, partialWidth))
+        }
     }
 
     func setSystemActive(_ active: Bool) {
@@ -139,7 +154,6 @@ import UIKit
             let button = UIButton(configuration: style, primaryAction: UIAction { [weak self, weak menu] _ in
                 menu?.dismiss(animated: false) {
                     guard let self, self.activeCanvas != nil else { return }
-                    if action == .partial || action == .eraser { self.lastEraser = action }
                     self.handler(action)
                 }
             })
@@ -163,8 +177,7 @@ import UIKit
             slider.accessibilityLabel = chinese ? "局部橡皮直径" : "Partial eraser diameter"
             slider.addAction(UIAction { [weak self, weak slider] _ in
                 guard let self, let slider, let editor = self.activeCanvas, editor.tool.eraserMode == .partial else { return }
-                self.partialWidth = CGFloat(slider.value)
-                if let next = try? InkTool(eraserDiameter: self.partialWidth, mode: .partial) { editor.tool = next }
+                if let next = try? InkTool(eraserDiameter: CGFloat(slider.value), mode: .partial) { editor.tool = next }
             }, for: .valueChanged)
             let size = UIStackView(arrangedSubviews: [UIImageView(image: UIImage(systemName: "circlebadge")), slider,
                                                        UIImageView(image: UIImage(systemName: "circle"))])
