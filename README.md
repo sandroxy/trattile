@@ -135,6 +135,30 @@ replay.play()
 - `setRange(a, b)` 或 `try setRange(fromMillis: a, toMillis: b)` 选择区间并回到起点，要求 0 ≤ a < b ≤ 整页时长。起点以前的批注保留为背景。`startMillis` 和 `endMillis` 标明当前区间，`isLooping` 控制循环，`resetRange()` 恢复整页并保留当前位置。Android 无效参数抛出 `IllegalArgumentException`，iOS 抛出 `InkFailure.invalidConfiguration`。
 - 1 倍速依据每笔保留的采样时间展开，每笔至少 160 毫秒，笔间固定留 160 毫秒。规整图形使用合成时间。回放展示最终笔序和位置，不还原现实停顿、删改过程或撤销记录。局部擦过的笔画以最终可见形状整笔出现。播放过程中不展示被擦掉的轨迹。草稿仍须按私有数据管理。
 
+## 可选的离线单行识别
+
+Android 引入 `io.github.sandroxy:trattile-reading:0.1.0`（包 `com.sandrox.trattile.reading`，最低 API 24）。在宿主中创建 `InkReader(context)`，工作线程复用，退出时调用 `close()`。该组件在构建时按固定版本和 SHA-256 校验 [PP-OCRv6 small](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx) 的模型和字典，随应用安装，在设备本地通过 ONNX Runtime 推理。首次离线构建需预备 Gradle 依赖，并用 `-PtrattileModelDirectory=/path/to/model` 指向原始 `inference.onnx` 与 `inference.yml` 所在目录。只接画布或算术不会引入这些资源。应用首次使用无需登录、联网或下载模型。
+
+iOS 增加产品并导入 `TrattileReading`。默认用系统 Vision 处理选区图像，默认请求简体中文与美国英语。系统可用语言和效果可能随设备与系统版本变化。使用支持该 API 的工具链时，iOS 27 及以上可显式设置 `allowWholeStrokes: true`，尝试用 PencilKit 处理完整可见的受支持笔画。选区切过笔画、存在遮罩或不具备所需能力时仍走图像识别。对于稀疏细线，可在请求英语的前提下给 `InkReader.read` 传入 `includeLatinAlternatives: true`。它会尝试以英语再读一次适配后的图像，在原始首选项后添加候选，额外推理会增加耗时。
+
+先等待 `finish` 成功，再在后台处理该快照内明确选中的一行。区域使用页面坐标，需完全落在页面内。示例假设页面尺寸足够。
+
+```kotlin
+// On a worker, reuse the reader and close it when the owner exits.
+val line = InkLine.select(snapshot, RectF(20f, 40f, 880f, 240f))
+val result = reader.read(line)
+```
+
+```swift
+let line = try InkLine(snapshot: snapshot, region: CGRect(x: 20, y: 40, width: 860, height: 200))
+let result = try await InkReader.read(line)
+```
+
+- `line.image` 是去掉空白边缘后加少量白边的可见笔迹，供核对。不会读取底图、其他页面、临时指示或被擦除的路径。图像识别只接收裁出的图像，不要将签名送入识别流程。
+- `result.candidates` 是可编辑的候选。空选区、疑似多行、过长、引擎不可用或无结果均可能失败。Kotlin 可读取 `InkReadingException.issue`，Swift 可捕获 `InkReadingIssue`。无效区域使用画布的输出错误。布局检查只是一层提示，多行可能相连，单行也可能被拆开。即使 `requiresLayoutReview` 为假也要核对小数点、上下标和分组。不能从可计算性反推字义。
+- `InkLineIndex` 只在内存中保存宿主主动 `confirm` 的文字和区域，最多 64 行，每行最多 256 个 UTF-16 单元。相同区域再次确认会替换文字。`find` 做不区分大小写的子串查找，只定位整行。单线程管理，在编辑、换页或更换画布时丢弃索引和未完成请求。修订号仅在同一编辑会话内有效。
+- 宿主决定何时复制、交付或丢弃结果。请勿自动粘贴、覆盖笔迹、持久化识别内容或根据未核对的候选给出答案。
+
 ## 可选的单行算术
 
 单独接入 Android 的 `io.github.sandroxy:trattile-math`（包 `com.sandrox.trattile.math`）或 Swift 的 `TrattileMath`。这两个组件都无需画布、模型或网络。仅将**已核对**的算式传给 `InkArithmetic.evaluate`，例如 `12.5 × 4 − 3 =` 返回 `47`。Swift 使用 `try`，失败抛出 `MathIssue`，Kotlin 读取 `MathFailure.issue`。不要通过识别候选是否能算来猜题。

@@ -135,6 +135,30 @@ replay.play()
 - Select an interval with `setRange(a, b)` or `try setRange(fromMillis: a, toMillis: b)` where 0 ≤ a < b ≤ duration. This rewinds to its start with earlier ink visible. Read `startMillis` and `endMillis`, toggle `isLooping` or use `resetRange()` to restore the full page at the current position. Invalid arguments raise `IllegalArgumentException` on Android or throw `InkFailure.invalidConfiguration` on iOS.
 - At 1×, retained sample times drive each stroke, with a minimum duration of 160 ms per stroke and a fixed 160 ms between strokes. Guided shapes use synthetic times. Replay shows final stroke order and positions. Real pauses, deleted ink, edits and undo history are excluded. Partially erased strokes appear in one step in their final visible shape. Keep editable drafts private.
 
+## Optional offline line recognition
+
+On Android add `io.github.sandroxy:trattile-reading:0.1.0` (package `com.sandrox.trattile.reading`, API 24+). Reuse an `InkReader(context)` on a worker and call `close()` there at teardown. The build verifies a pinned [PP-OCRv6 small](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx) model and dictionary by SHA-256. Inference uses ONNX Runtime locally. For a first offline build, provision the Gradle dependencies and pass `-PtrattileModelDirectory=/path/to/model` with the original `inference.onnx` and `inference.yml`. Neither the canvas alone nor arithmetic pulls in the model. No account, network connection or model download is required at first use.
+
+On iOS add and import `TrattileReading`. Vision reads the selected image with Simplified Chinese and US English requested by default. Languages and results depend on the system. With a matching toolchain and iOS 27 or later, `allowWholeStrokes: true` opts into PencilKit recognition of eligible, complete visible strokes. Cropped or masked strokes and unavailable capabilities use the image route. If the requested languages include US English, `includeLatinAlternatives: true` on `InkReader.read` can add options from a second English reading of sparse fine ink. Additional processing costs time and preserves the original first choice.
+
+Wait for `finish` to succeed. Process an explicitly selected line from that snapshot off the main thread. Regions use page coordinates and must fit entirely on the page. These examples assume a sufficiently large page.
+
+```kotlin
+// On a worker, reuse the reader and close it when the owner exits.
+val line = InkLine.select(snapshot, RectF(20f, 40f, 880f, 240f))
+val result = reader.read(line)
+```
+
+```swift
+let line = try InkLine(snapshot: snapshot, region: CGRect(x: 20, y: 40, width: 860, height: 200))
+let result = try await InkReader.read(line)
+```
+
+- `line.image` previews visible ink with whitespace trimmed and a small white border. Backgrounds, other pages, temporary pointers and erased paths stay out. Only the crop goes to image recognition. Keep signatures out of recognition.
+- Treat `result.candidates` as editable suggestions. Empty regions, suspected multiple lines, excessive width, unavailable engines and missing results are reported through `InkReadingException.issue` in Kotlin or `InkReadingIssue` in Swift. An invalid region uses the canvas output error. Layout checks are heuristic. Lines may merge or split. Check decimal points, raised symbols and grouping even when `requiresLayoutReview` is false. Never choose a transcription because it can be evaluated.
+- `InkLineIndex` keeps at most 64 explicitly confirmed lines of 256 UTF-16 units each in memory. Calling `confirm` on the same region replaces its text. `find` searches case-insensitive substrings and locates the whole line. Use a single thread. Discard the index and pending requests on edits, page changes and editor replacement. Revision numbers apply only within a single editing session.
+- Let the host decide when to copy, deliver or discard results. Avoid automatic clipboard writes, replacing ink, persisting transcriptions and answering unreviewed candidates.
+
 ## Optional single-line arithmetic
 
 Use `io.github.sandroxy:trattile-math` (Android package `com.sandrox.trattile.math`) or `TrattileMath` in Swift. Neither needs a canvas, recognition model or network. Pass a reviewed expression to `InkArithmetic.evaluate`. For example, `12.5 × 4 − 3 =` gives `47`. Swift throws `MathIssue`. Kotlin exposes `MathFailure.issue`. Never rank recognition candidates by whether they parse.

@@ -1,0 +1,116 @@
+package com.sandrox.trattile.reading
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.sandrox.trattile.InkPage
+import com.sandrox.trattile.InkSnapshot
+import java.nio.FloatBuffer
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ReadingTest {
+    private val box = RectF(0f, 0f, 600f, 155f)
+    private fun sample(draw: Canvas.(Paint) -> Unit): InkLine {
+        val image = Bitmap.createBitmap(600, 155, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.WHITE)
+        Canvas(image).draw(Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 90f })
+        return InkLine.crop(image, box)
+    }
+
+    @Test fun readsBundledModel() {
+        val reader = InkReader(InstrumentationRegistry.getInstrumentation().targetContext)
+        val strokes = sample { p ->
+            p.strokeWidth = 8f
+            drawLine(50f, 30f, 50f, 120f, p)
+            drawLine(86f, 75f, 150f, 75f, p)
+            drawLine(118f, 43f, 118f, 107f, p)
+            drawLine(190f, 30f, 190f, 120f, p)
+        }
+        reader.use {
+            for (text in listOf("TEST 123", "中文识别", "12+3", "22")) {
+                val line = sample { p -> drawText(text, 20f, 115f, p) }
+                assertEquals(text.replace(" ", ""), it.read(line).candidates.first().replace(" ", ""))
+            }
+            assertEquals("1+1", it.read(strokes).candidates.first().replace(" ", ""))
+        }
+        assertEquals(InkReadingIssue.UNAVAILABLE, failure { reader.read(strokes) })
+    }
+
+    @Test fun confirmedLinesAreExplicitAndReplaceable() {
+        val index = InkLineIndex(InkSnapshot(InkPage("sample", "1", 600, 155)))
+        assertFalse(index.confirm(box, "A\nB"))
+        assertFalse(index.confirm(RectF(box).apply { offset(-50f, 0f) }, "A"))
+        assertTrue(index.confirm(box, "中文 ABC 2²"))
+        assertEquals(box, index.find("abc").single().region)
+        index.find("中文").single().region.offset(20f, 0f)
+        assertTrue(index.find("22").isEmpty())
+        assertTrue(index.confirm(box, "22"))
+        assertTrue(index.find("中文").isEmpty())
+        assertEquals(1, index.find("22").size)
+        index.clear()
+        assertEquals(0, index.size)
+    }
+
+    @Test fun penExamples() {
+        fun glyph(vararg paths: IntArray) = sample { p ->
+            p.strokeCap = Paint.Cap.ROUND
+            p.strokeWidth = 6f
+            for (path in paths) for (i in 2 until path.size step 2) {
+                drawLine(path[i - 2].toFloat(), path[i - 1].toFloat(),
+                    path[i].toFloat(), path[i + 1].toFloat(), p)
+            }
+        }
+        val mixed = glyph(
+            intArrayOf(24, 44, 27, 105), intArrayOf(24, 44, 124, 42, 123, 102),
+            intArrayOf(27, 99, 123, 98), intArrayOf(73, 14, 72, 138),
+            intArrayOf(220, 13, 231, 32), intArrayOf(162, 48, 283, 44),
+            intArrayOf(254, 46, 240, 80, 215, 108, 188, 126, 163, 134),
+            intArrayOf(190, 60, 211, 90, 246, 118, 280, 134))
+        fun two(x: Int) = intArrayOf(x, 52, x+12, 37, x+31, 33, x+47, 39, x+54, 54,
+            x+50, 70, x+35, 88, x, 121, x+57, 121)
+        val pair = glyph(two(12), two(96))
+        val decimal = glyph(two(12), intArrayOf(88, 120, 88, 121), two(111))
+        assertFalse(pair.requiresLayoutReview)
+        assertTrue(decimal.requiresLayoutReview)
+        InkReader(InstrumentationRegistry.getInstrumentation().targetContext).use {
+            val texts = listOf(mixed, pair, decimal).map { line -> it.read(line).candidates.first().replace(" ", "") }
+            assertEquals(listOf("中文", "22", "2.2"), texts)
+        }
+    }
+
+    @Test fun layout() {
+        assertEquals(InkReadingIssue.EMPTY, failure { sample {} })
+        assertEquals(InkReadingIssue.MULTIPLE_LINES, failure {
+            sample { p ->
+                drawRect(10f, 10f, 50f, 55f, p)
+                drawRect(10f, 90f, 50f, 140f, p)
+            }
+        })
+        assertTrue(sample { p ->
+            drawRect(10f, 45f, 75f, 140f, p)
+            drawRect(90f, 8f, 120f, 50f, p)
+        }.requiresLayoutReview)
+        assertFalse(sample { p -> drawText("22", 20f, 115f, p) }.requiresLayoutReview)
+        assertTrue(sample { p ->
+            drawText("22", 20f, 115f, p)
+            drawText("33", 400f, 115f, p)
+        }.requiresLayoutReview)
+    }
+
+    @Test fun preservesRepeatsSeparatedByBlank() {
+        val logits = FloatBuffer.wrap(floatArrayOf(0f, 1f, 0f, 1f, 1f, 0f, 0f, 1f))
+        assertEquals("22", InkReader.decode(logits, 4, listOf("2")))
+    }
+
+    private fun failure(block: () -> Unit): InkReadingIssue {
+        try { block() } catch (e: InkReadingException) { return e.issue }
+        error("Unexpected success")
+    }
+}

@@ -7,4 +7,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "trattile-android"
-include ":trattile", ":trattile-math"
+include ":trattile", ":trattile-math", ":trattile-reading"

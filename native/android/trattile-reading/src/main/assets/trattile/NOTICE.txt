@@ -1,0 +1,5 @@
+The optional Trattile reading component uses PP-OCRv6_small_rec_onnx by PaddlePaddle.
+https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/tree/b8f84f0b80c529de40b4fbb3544b84fa7233a513
+Apache License 2.0. The original model is unmodified. The character dictionary
+is extracted from inference.yml and includes a trailing space class for CTC.
+The ONNX Runtime Android dependency is provided by Microsoft under the MIT License.

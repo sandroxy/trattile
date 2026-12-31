@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -277,6 +278,32 @@ class InkCanvasTest {
             replay.resetRange()
             assertEquals(480L, replay.endMillis)
             assertEquals(2L, editor.committed.revision)
+        }
+    }
+
+    @Test fun regionFollowsVisibleInkAndRejectsInvalidCoordinates() = editing {
+        ui {
+            val pen = InkTool.Pen(16f, kind = InkBrush.MONOLINE)
+            val batch = androidx.ink.strokes.MutableStrokeInputBatch()
+            for (i in 0..200) batch.add(androidx.ink.brush.InputToolType.TOUCH, 100f + i, 100f, i.toLong())
+            val mark = InkMark(androidx.ink.strokes.Stroke(pen.brush(), batch), pen.kind)
+            val cut = Sweep(listOf(floatArrayOf(175f, 65f, 225f, 65f, 225f, 135f, 175f, 135f)))
+            val moved = mark.erase(cut, EraserMode.PARTIAL)!!.moved(100f, 100f)
+            val snapshot = InkSnapshot(page, 1, listOf(moved, mark.moved(0f, 200f)))
+            val tile = snapshot.renderRegion(RectF(100f, 100f, 450f, 250f))
+            assertEquals(1400, tile.width)
+            assertEquals(Color.WHITE, tile.getPixel(200, 0))
+            assertNotEquals(Color.WHITE, tile.getPixel(600, 400))
+            assertEquals(Color.WHITE, tile.getPixel(800, 400))
+            assertNotEquals(Color.WHITE, tile.getPixel(1000, 400))
+            assertEquals(Color.WHITE, tile.getPixel(600, 599))
+            assertEquals(1536, snapshot.renderRegion(snapshot.pageRect()).width)
+            for (x in listOf(-1f, Float.NaN, 450f, 900f)) {
+                try {
+                    snapshot.renderRegion(RectF(x, 100f, 450f, 250f))
+                    fail("Expected invalid output")
+                } catch (_: InkException) {}
+            }
         }
     }
 

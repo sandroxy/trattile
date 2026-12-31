@@ -56,6 +56,51 @@ public struct InkSnapshot: Sendable {
         return data
     }
 
+    /// Render a strict page-space rectangle on white. Allocate an independent buffer with
+    /// no background content, surrounding pixels, editable samples or view decoration.
+    public func renderRegion(_ region: CGRect) throws -> UIImage {
+        guard region.origin.x.isFinite, region.origin.y.isFinite, region.size.width >= 1,
+              region.size.height >= 1, region.size.width.isFinite, region.size.height.isFinite,
+              page.rect.contains(region) else { throw InkFailure.invalidOutput }
+        let scale = min(4, 1536 / max(region.width, region.height))
+        let size = CGSize(width: max(1, floor(region.width * scale)), height: max(1, floor(region.height * scale)))
+        let rect = CGRect(origin: .zero, size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(rect)
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                drawing.image(from: region, scale: scale).draw(in: rect)
+            }
+        }
+    }
+
+    /// For explicit, whole-stroke recognition only. Never pass a masked or cropped path
+    /// to a stroke engine. The pixel route remains available for those selections.
+    @available(iOS 17, *)
+    package func wholeStrokes(in region: CGRect) -> PKDrawing? {
+        guard page.rect.contains(region) else { return nil }
+        var subset = [PKStroke]()
+        var budget = 50_000
+        for stroke in drawing.strokes where region.intersects(stroke.renderBounds) {
+            guard region.contains(stroke.renderBounds), stroke.mask == nil,
+                  stroke.ink.inkType == .pen || stroke.ink.inkType == .monoline,
+                  stroke.path.count <= budget else { return nil }
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 0
+            guard stroke.ink.color.getRed(&r, green: &g, blue: &b, alpha: &alpha),
+                  alpha == 1, max(r, g, b) < 0.85 else { return nil }
+            budget -= stroke.path.count
+            for sample in stroke.path {
+                guard sample.opacity > 0, region.contains(sample.location.applying(stroke.transform)) else { return nil }
+            }
+            subset.append(stroke)
+        }
+        return subset.isEmpty ? nil : PKDrawing(strokes: subset)
+    }
+
     private struct Draft: Codable {
         let format: String
         let page: InkPage

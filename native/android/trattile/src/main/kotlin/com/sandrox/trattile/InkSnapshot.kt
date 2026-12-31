@@ -62,6 +62,25 @@ class InkSnapshot internal constructor(
     @Throws(InkException::class)
     fun draft(): ByteArray = InkDraft.encode(this)
 
+    /** Render only the requested ink on white. Page coordinates, independent of the viewport.
+     * The new buffer contains no surrounding pixels, background content or editable samples. */
+    @Throws(InkException::class)
+    fun renderRegion(region: RectF): Bitmap {
+        val box = RectF(region)
+        if (!pageRect().contains(box) || box.width() < 1f || box.height() < 1f ||
+            !box.width().isFinite() || !box.height().isFinite()) throw InkException(InkFailure.INVALID_OUTPUT)
+        val scale = minOf(4f, 1536f / maxOf(box.width(), box.height()))
+        val w = (box.width() * scale).toInt().coerceAtLeast(1)
+        val h = (box.height() * scale).toInt().coerceAtLeast(1)
+        val transform = Matrix().apply {
+            setRectToRect(box, RectF(0f, 0f, w.toFloat(), h.toFloat()), Matrix.ScaleToFit.FILL)
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.WHITE)
+            draw(Canvas(this), Paint(Paint.ANTI_ALIAS_FLAG), transform)
+        }
+    }
+
     internal fun pageRect() = RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
 
     internal fun draw(canvas: Canvas, paint: Paint, transform: Matrix) {

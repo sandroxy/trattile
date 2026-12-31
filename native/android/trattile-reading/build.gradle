@@ -1,0 +1,94 @@
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+}
+
+group = "io.github.sandroxy"
+version = new groovy.json.JsonSlurper().parse(rootProject.file("../../plugin.json")).version
+
+android {
+    namespace = "com.sandrox.trattile.reading"
+    compileSdk = 36
+    defaultConfig {
+        minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+    testOptions { targetSdk = 36 }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    androidResources { noCompress += 'onnx' }
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/reading"))
+}
+
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+dependencies {
+    api project(':trattile')
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.24.3'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+}
+
+// Only the optional reading component resolves model assets. No network code in the app.
+// An offline build can supply the two original files in -PtrattileModelDirectory=...
+def revision = 'b8f84f0b80c529de40b4fbb3544b84fa7233a513'
+def modelFiles = [
+    'inference.onnx': '5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634',
+    'inference.yml': 'ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1'
+]
+def supplied = providers.gradleProperty('trattileModelDirectory').orNull
+def cache = supplied ? file(supplied) : new File(gradle.gradleUserHomeDir, "caches/trattile/" + revision)
+def offline = gradle.startParameter.offline || supplied != null
+def target = layout.buildDirectory.dir('generated/reading/trattile')
+def prepare = tasks.register('prepareReadingModel') {
+    inputs.property('revision', revision)
+    inputs.property('hashes', modelFiles)
+    if (supplied) inputs.files(modelFiles.keySet().collect { new File(cache, it) })
+    outputs.dir(target)
+    doLast {
+        def out = target.get().asFile
+        out.mkdirs()
+        def verify = { byte[] data, String hash ->
+            if (java.security.MessageDigest.getInstance("SHA-256").digest(data).encodeHex().toString() != hash)
+                throw new GradleException("Unexpected reading model contents")
+        }
+        modelFiles.each { name, hash ->
+            def source = new File(cache, name)
+            if (!source.isFile()) {
+                if (offline) throw new GradleException("Provide the verified reading model via trattileModelDirectory")
+                cache.mkdirs()
+                def url = 'https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/' + revision + '/' + name
+                def connection = new URI(url).toURL().openConnection()
+                connection.connectTimeout = 20000
+                connection.readTimeout = 90000
+                def bytes = connection.inputStream.withCloseable { it.readNBytes(22000000) }
+                verify(bytes, hash)
+                def part = File.createTempFile('reading', '.part', cache)
+                try {
+                    part.bytes = bytes
+                    java.nio.file.Files.move(part.toPath(), source.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                } finally { part.delete() }
+            }
+            byte[] data = source.bytes
+            verify(data, hash)
+            if (name.endsWith('.onnx')) {
+                new File(out, 'line.onnx').bytes = data
+            } else {
+                // This pinned file has a one-code-point scalar on each dictionary row.
+                def lines = new String(data, 'UTF-8').readLines()
+                def labels = lines.drop(lines.indexOf('  character_dict:') + 1).collect { row ->
+                    if (!row.startsWith('  - ')) throw new GradleException('Invalid reading dictionary')
+                    def s = row.substring(4)
+                    if (s.startsWith("'")) s = s.substring(1, s.length() - 1).replace("''", "'")
+                    if (s.codePointCount(0, s.length()) != 1) throw new GradleException('Unexpected label')
+                    s
+                }
+                if (labels.size() != 18708) throw new GradleException('Unexpected dictionary length')
+                new File(out, 'labels.txt').setText(labels.join('\n') + '\n \n', 'UTF-8')
+            }
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn(prepare) }

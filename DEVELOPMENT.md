@@ -24,14 +24,22 @@ The SDK lives in native/android/trattile and native/ios/Sources/Trattile. The ro
 Use Xcode with an iOS simulator, Android SDK 36 and JDK 17 or 21. Set ANDROID_SERIAL to the selected emulator and IOS_SIMULATOR_ID to an existing simulator UUID.
 
 ```sh
-(cd native/android && ./gradlew :trattile:assembleRelease :trattile:lintDebug :trattile:connectedDebugAndroidTest)
-xcodebuild -scheme Trattile -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
+(cd native/android && ./gradlew --max-workers 2 :trattile:assembleRelease :trattile:lintDebug \
+  :trattile-math:test :trattile-reading:assembleRelease :trattile-reading:lintDebug \
+  :trattile:connectedDebugAndroidTest :trattile-reading:connectedDebugAndroidTest)
+xcodebuild -scheme Trattile-Package -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
   -parallel-testing-enabled NO -derivedDataPath .build/DerivedData -jobs 2 test
 ```
 
 Check signature, freehand and slide workflows in the independent consumers. Switch between them with distinct ink, tools and undo states. Check immediate finish, rapid writing, cancellation, resize, detach, repeated page changes, reopening and image alignment. Compare the same curve during contact, after release, in the preview and on reopening. Check actual window pixels as well as exported bitmaps. Exercise light and dark appearances and both supported demo languages. Validate tactile latency, stylus pressure, palm rejection and memory under sustained use on physical devices. An isolated source build does not establish binary distribution readiness.
 
 The Android Gradle wrapper is from [Gradle 8.13](https://github.com/gradle/gradle/tree/v8.13.0). See the [distribution license](third-party/gradle/LICENSE) and [notices](third-party/gradle/NOTICE). AndroidX Ink is resolved by Gradle from Google Maven. See [AndroidX Ink](https://developer.android.com/jetpack/androidx/releases/ink) and the AndroidX artifacts' Apache 2.0 notices. Apple PencilKit is supplied by the operating system.
+
+## Reading and arithmetic
+
+- Keep reading and arithmetic opt-in. No background OCR, page scans, remote processing or automatic calculation. Work from a frozen snapshot on a worker. The host checks owner, page, revision and selection before accepting any callback. Drop local projections on edit, navigation or teardown. Confirmation only affects the in-memory line index. Never put recognition data in drafts, diagnostics or replay.
+- Exercise empty, masked, moved, cropped, raised and separated input. Check a cold offline installation independently from an offline build. The optional Android reader requires API 24, ONNX Runtime and the pinned assets defined in its Gradle file. Keep upstream notices and rerun the bilingual fixtures when changing the engine. Do not replace the model or dictionary independently. A library build alone does not verify packaging by a consumer.
+- Keep explicit bounds on images, inference dimensions, entries and arithmetic. Run the same TSV and generated identities in both implementations. Test recognized text, manual corrections and checked arithmetic independently. An OCR match on synthetic strokes says nothing about a real writer's accuracy. Test iOS 27 whole strokes, unsupported languages, real writing, disconnected cold launches, sustained memory use and false readings on target devices before enabling any automatic behavior.
 
 ## Presenting and replaying
 
