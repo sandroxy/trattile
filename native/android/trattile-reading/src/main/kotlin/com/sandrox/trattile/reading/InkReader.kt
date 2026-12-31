@@ -23,8 +23,10 @@ class InkReader(context: Context) : Closeable {
             .also { require(it.size == 18709) }
     }
 
+    /** Optional extra readings never displace the unmodified line result. */
+    @JvmOverloads
     @Synchronized
-    fun read(line: InkLine): InkReading {
+    fun read(line: InkLine, includeRaisedDigits: Boolean = false): InkReading {
         check(Looper.myLooper() != Looper.getMainLooper())
         if (closed) throw InkReadingException(InkReadingIssue.UNAVAILABLE)
         try {
@@ -37,21 +39,12 @@ class InkReader(context: Context) : Closeable {
                     env.createSession(stream.readBytes(), options)
                 }
             }.also { session = it }
-            val src = line.image
-            val width = ceil(48.0 * src.width / src.height).toInt().coerceAtLeast(1)
-            if (width > 1536) throw InkReadingException(InkReadingIssue.TOO_WIDE)
-            val stride = maxOf(320, (width + 31) / 32 * 32)
-            val data = input(src, width, stride)
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(data), longArrayOf(1, 3, 48, stride.toLong())).use { tensor ->
-                engine.run(mapOf(engine.inputNames.single() to tensor)).use { result ->
-                    val output = result[0] as OnnxTensor
-                    val shape = output.info.shape
-                    check(shape.size == 3 && shape[0] == 1L && shape[1] in 1L..512L && shape[2] == labels.size + 1L)
-                    val text = decode(output.floatBuffer, shape[1].toInt(), labels)
-                    if (text.isEmpty()) throw InkReadingException(InkReadingIssue.NO_RESULT)
-                    return InkReading(listOf(text))
-                }
-            }
+            val text = recognize(env, engine, line.image)
+            if (text.isEmpty()) throw InkReadingException(InkReadingIssue.NO_RESULT)
+            val extra = if (includeRaisedDigits) {
+                line.raised?.alternative(line.image, text) { recognize(env, engine, it) }
+            } else null
+            return InkReading(listOfNotNull(text, extra))
         } catch (e: InkReadingException) {
             throw e
         } catch (_: Exception) {
@@ -59,6 +52,21 @@ class InkReader(context: Context) : Closeable {
             throw InkReadingException(InkReadingIssue.UNAVAILABLE)
         } catch (_: LinkageError) {
             throw InkReadingException(InkReadingIssue.UNAVAILABLE)
+        }
+    }
+
+    private fun recognize(env: OrtEnvironment, engine: OrtSession, src: Bitmap): String {
+        val width = ceil(48.0 * src.width / src.height).toInt().coerceAtLeast(1)
+        if (width > 1536) throw InkReadingException(InkReadingIssue.TOO_WIDE)
+        val stride = maxOf(320, (width + 31) / 32 * 32)
+        val data = input(src, width, stride)
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(data), longArrayOf(1, 3, 48, stride.toLong())).use { tensor ->
+            engine.run(mapOf(engine.inputNames.single() to tensor)).use { result ->
+                val output = result[0] as OnnxTensor
+                val shape = output.info.shape
+                check(shape.size == 3 && shape[0] == 1L && shape[1] in 1L..512L && shape[2] == labels.size + 1L)
+                return decode(output.floatBuffer, shape[1].toInt(), labels)
+            }
         }
     }
 

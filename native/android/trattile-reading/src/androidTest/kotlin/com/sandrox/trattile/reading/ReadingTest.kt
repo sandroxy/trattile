@@ -113,30 +113,56 @@ class ReadingTest {
             intArrayOf(262,181, 328,181),
             intArrayOf(365,146, 379,136, 400,133, 418,140, 422,153, 416,167, 399,178, 385,180, 405,180, 421,187, 427,202, 421,218, 407,228, 384,228, 365,217)
         )
-        for (width in listOf(6f, 3f, 10f)) {
-            for ((dx, dy) in listOf(0 to 0, 33 to 0, 0 to 18, 15 to 32)) {
-                val image = Bitmap.createBitmap(656, 369, Bitmap.Config.ARGB_8888)
-                image.eraseColor(Color.WHITE)
-                val canvas = Canvas(image)
-                val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    strokeWidth = width
-                    strokeCap = Paint.Cap.ROUND
-                }
-                for ((index, path) in paths.withIndex()) {
-                    canvas.save()
-                    if (index == 1) canvas.translate(dx.toFloat(), dy.toFloat())
-                    for (i in 2 until path.size step 2) {
-                        canvas.drawLine(path[i - 2].toFloat(), path[i - 1].toFloat(),
-                            path[i].toFloat(), path[i + 1].toFloat(), pen)
+        InkReader(InstrumentationRegistry.getInstrumentation().targetContext).use { reader ->
+            for (width in listOf(6f, 3f, 10f)) {
+                for ((dx, dy) in listOf(0 to 0, 33 to 0, 0 to 18, 15 to 32)) {
+                    val image = Bitmap.createBitmap(656, 369, Bitmap.Config.ARGB_8888)
+                    image.eraseColor(Color.WHITE)
+                    val canvas = Canvas(image)
+                    val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        strokeWidth = width
+                        strokeCap = Paint.Cap.ROUND
                     }
-                    canvas.restore()
+                    for ((index, path) in paths.withIndex()) {
+                        canvas.save()
+                        if (index == 1) canvas.translate(dx.toFloat(), dy.toFloat())
+                        for (i in 2 until path.size step 2) {
+                            canvas.drawLine(path[i - 2].toFloat(), path[i - 1].toFloat(),
+                                path[i].toFloat(), path[i + 1].toFloat(), pen)
+                        }
+                        canvas.restore()
+                    }
+                    val line = InkLine.crop(image, RectF(0f, 0f, 656f, 369f))
+                    assertTrue("width=$width offset=($dx,$dy)", line.requiresLayoutReview)
+                    if (dy == 0) {
+                        val alternatives = reader.read(line, includeRaisedDigits = true).candidates
+                        assertTrue("width=$width offset=$dx $alternatives",
+                            alternatives.any { it.replace(" ", "") == "2²+3" })
+                        if (width == 6f && dx == 0) assertEquals(listOf(alternatives.first()), reader.read(line).candidates)
+                    }
+                    image.recycle()
+                    line.image.recycle()
                 }
-                val line = InkLine.crop(image, RectF(0f, 0f, 656f, 369f))
-                assertTrue("width=$width offset=($dx,$dy)", line.requiresLayoutReview)
-                image.recycle()
-                line.image.recycle()
             }
         }
+    }
+
+    @Test fun raisedAlternativesNeedIndependentAgreement() {
+        val parts = RaisedInk.separate(android.graphics.Rect(10, 50, 230, 140),
+            android.graphics.Rect(10, 50, 70, 140), android.graphics.Rect(65, 20, 92, 48), 110)!!
+        val image = Bitmap.createBitmap(240, 155, Bitmap.Config.ARGB_8888)
+        fun candidate(primary: String, top: String, base: String): String? {
+            val answers = listOf(top, base).iterator()
+            return parts.alternative(image, primary) { answers.next() }
+        }
+        assertEquals("7³+4", candidate("73+4", "3", "7 +4"))
+        assertEquals("7³+4", candidate("7+4", "3", "7+4"))
+        assertNull(candidate("73+4", "2", "7+4"))
+        assertNull(candidate("7+4", "3", "1+4"))
+        assertNull(candidate("7+4", "33", "7+4"))
+        assertNull(candidate("7+4", "", "7+4"))
+        assertNull(candidate("中文12", "1", "文12"))
+        image.recycle()
     }
 
     @Test fun alignedDigitsStayDistinctFromLoweredDots() {
@@ -145,6 +171,8 @@ class ReadingTest {
             if (decimal) drawCircle(75f, 112f, 3f, p)
             drawText("2+3", 90f, 115f, p)
         }
+        assertNull(sum(false).raised)
+        assertNull(sum(true).raised)
         assertFalse(sum(false).requiresLayoutReview)
         assertTrue(sum(true).requiresLayoutReview)
         assertFalse(sample { p -> drawRect(1f, 1f, 599f, 154f, p) }.requiresLayoutReview)
