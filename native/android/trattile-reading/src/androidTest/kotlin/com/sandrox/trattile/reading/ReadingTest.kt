@@ -115,7 +115,11 @@ class ReadingTest {
         )
         InkReader(InstrumentationRegistry.getInstrumentation().targetContext).use { reader ->
             for (width in listOf(6f, 3f, 10f)) {
-                for ((dx, dy) in listOf(0 to 0, 33 to 0, 0 to 18, 15 to 32)) {
+                for ((end, dx, dy) in listOf(
+                    Triple(191, 0, 0), Triple(191, 33, 0), Triple(191, 0, 18), Triple(191, 15, 32),
+                    Triple(250, 0, 0), Triple(243, -5, 0), Triple(250, 0, 18)
+                )) {
+                    paths.first()[paths.first().lastIndex - 1] = end
                     val image = Bitmap.createBitmap(656, 369, Bitmap.Config.ARGB_8888)
                     image.eraseColor(Color.WHITE)
                     val canvas = Canvas(image)
@@ -134,11 +138,13 @@ class ReadingTest {
                     }
                     val line = InkLine.crop(image, RectF(0f, 0f, 656f, 369f))
                     assertTrue("width=$width offset=($dx,$dy)", line.requiresLayoutReview)
-                    if (dy == 0) {
+                    if (dy == 0 || end == 250) {
                         val alternatives = reader.read(line, includeRaisedDigits = true).candidates
-                        assertTrue("width=$width offset=$dx $alternatives",
+                        assertTrue("width=$width end=$end offset=($dx,$dy) $alternatives",
                             alternatives.any { it.replace(" ", "") == "2²+3" })
-                        if (width == 6f && dx == 0) assertEquals(listOf(alternatives.first()), reader.read(line).candidates)
+                        if (width == 6f && dx == 0 && dy == 0) {
+                            assertEquals(listOf(alternatives.first()), reader.read(line).candidates)
+                        }
                     }
                     image.recycle()
                     line.image.recycle()
@@ -147,9 +153,48 @@ class ReadingTest {
         }
     }
 
+    @Test fun overlappingBoxesKeepEachComponentsOwnPixels() {
+        fun countInk(image: Bitmap): Int {
+            val row = IntArray(image.width)
+            var count = 0
+            repeat(image.height) { y ->
+                image.getPixels(row, 0, image.width, 0, y, image.width, 1)
+                count += row.count { it != Color.WHITE }
+            }
+            return count
+        }
+        val line = sample { p ->
+            drawRect(30f, 60f, 90f, 130f, p)
+            drawRect(82f, 32f, 115f, 38f, p)
+            drawRect(109f, 38f, 115f, 73f, p)
+        }
+        val upper = 33 * 6 + 6 * 35
+        val lower = 60 * 70
+        val expected = listOf(upper to "3", lower to "7").iterator()
+        val result = line.raised!!.alternative(line.image, "7") { image ->
+            val (count, digit) = expected.next()
+            assertEquals(count, countInk(image))
+            digit
+        }
+        assertEquals("7³", result)
+        assertEquals(upper + lower, countInk(line.image))
+        line.image.recycle()
+
+        // Reject an interleaved row even if the components do not touch.
+        val ambiguous = sample { p ->
+            drawRect(30f, 84f, 94f, 130f, p)
+            drawRect(88f, 60f, 94f, 87f, p)
+            drawRect(76f, 32f, 110f, 38f, p)
+            drawRect(76f, 38f, 82f, 73f, p)
+        }
+        assertTrue(ambiguous.requiresLayoutReview)
+        assertNull(ambiguous.raised)
+        ambiguous.image.recycle()
+    }
+
     @Test fun raisedAlternativesNeedIndependentAgreement() {
         val parts = RaisedInk.separate(android.graphics.Rect(10, 50, 230, 140),
-            android.graphics.Rect(10, 50, 70, 140), android.graphics.Rect(65, 20, 92, 48), 110)!!
+            android.graphics.Rect(10, 50, 70, 140), 70, android.graphics.Rect(65, 20, 92, 48), 110)!!
         val image = Bitmap.createBitmap(240, 155, Bitmap.Config.ARGB_8888)
         fun candidate(primary: String, top: String, base: String): String? {
             val answers = listOf(top, base).iterator()

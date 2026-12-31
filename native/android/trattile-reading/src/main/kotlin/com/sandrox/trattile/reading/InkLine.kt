@@ -140,14 +140,37 @@ class InkLine private constructor(
             val upper = Rect()
             val seed = mask.indexOf(INK)
             if (seed < 0 || !take(seed, upper, UPPER) || remaining != 0) return Layout(true)
-            val raised = RaisedInk.separate(base, first, upper, nextLeft) ?: return Layout(true)
-            // Bounding rectangles can overlap, but the upper crop must contain no baseline pixels.
+            // An extended foot (for example, the bottom bar of a 2) can reach
+            // beyond the raised digit. Locate the body independently of that foot.
+            var bodyRight = first.left
+            for (y in first.top until first.bottom - first.height() / 4) {
+                for (x in first.right - 1 downTo bodyRight) {
+                    if (mask[y * stride + x] == BASE) {
+                        bodyRight = x + 1
+                        break
+                    }
+                }
+                if (bodyRight == first.right) break
+            }
+            // Disjoint curves can have overlapping boxes. Only split a row
+            // when all baseline ink within the crop precedes the raised ink.
+            var edges: IntArray? = null
             if (Rect.intersects(base, upper)) {
-                for (y in upper.top until upper.bottom) for (x in upper.left until upper.right) {
-                    if (mask[y * stride + x] == BASE) return Layout(true)
+                for (y in maxOf(base.top, upper.top) until upper.bottom) {
+                    var seenUpper = false
+                    for (x in upper.left until upper.right) {
+                        when (mask[y * stride + x]) {
+                            UPPER -> seenUpper = true
+                            BASE -> {
+                                if (seenUpper) return Layout(true)
+                                if (edges == null) edges = IntArray(upper.height())
+                                edges[y - upper.top] = x + 1 - upper.left
+                            }
+                        }
+                    }
                 }
             }
-            return Layout(true, raised)
+            return Layout(true, RaisedInk.separate(base, first, bodyRight, upper, nextLeft, edges))
         }
     }
 }

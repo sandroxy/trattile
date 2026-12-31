@@ -3,11 +3,16 @@ package com.sandrox.trattile.reading
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 
 /** A single, smaller component to the upper right of the first baseline glyph.
- * Keep only the two bounds. The primary line and its OCR result are never rewritten. */
-internal class RaisedInk private constructor(private val base: Rect, private val upper: Rect) {
+ * Optional row edges separate overlapping boxes. Keep the original line intact. */
+internal class RaisedInk private constructor(
+    private val base: Rect,
+    private val upper: Rect,
+    private val edges: IntArray?
+) {
     fun offset(dx: Int, dy: Int) {
         base.offset(dx, dy)
         upper.offset(dx, dy)
@@ -39,7 +44,16 @@ internal class RaisedInk private constructor(private val base: Rect, private val
             canvas.translate((pad - region.left).toFloat(), (pad - region.top).toFloat())
             canvas.clipRect(region)
             canvas.drawBitmap(image, 0f, 0f, null)
-            if (region === base) {
+            if (edges != null) {
+                val white = Paint().apply { color = Color.WHITE }
+                for (i in edges.indices) {
+                    val y = (upper.top + i).toFloat()
+                    val split = (upper.left + edges[i]).toFloat()
+                    val left = if (region === base) split else upper.left.toFloat()
+                    val right = if (region === base) upper.right.toFloat() else split
+                    canvas.drawRect(left, y, right, y + 1f, white)
+                }
+            } else if (region === base) {
                 canvas.clipRect(upper)
                 canvas.drawColor(Color.WHITE)
             }
@@ -50,7 +64,9 @@ internal class RaisedInk private constructor(private val base: Rect, private val
     }
 
     companion object {
-        fun separate(base: Rect, first: Rect, upper: Rect, nextLeft: Int): RaisedInk? {
+        fun separate(
+            base: Rect, first: Rect, bodyRight: Int, upper: Rect, nextLeft: Int, edges: IntArray? = null
+        ): RaisedInk? {
             val height = first.height()
             // Restrict additional inference to clear, isolated glyphs on short lines.
             if (height < 12 || base.width() > height * 12 || height * 4 < base.height() * 3) return null
@@ -58,9 +74,11 @@ internal class RaisedInk private constructor(private val base: Rect, private val
                 upper.width() > height || upper.width() < 2) return null
             if (upper.bottom > first.centerY() || upper.top >= first.top ||
                 upper.bottom < first.top - height / 2) return null
-            if (upper.left < first.centerX() || upper.left > first.right + height / 2 ||
-                upper.right < first.right - height / 4 || upper.centerX() >= nextLeft) return null
-            return RaisedInk(base, upper)
+            // A digit may sit over the foot or just past it, but it must be
+            // to the right of the body and before the next baseline glyph.
+            if (upper.left < (first.left + bodyRight) / 2 || upper.left > first.right + height / 2 ||
+                upper.right < minOf(bodyRight, first.right - height / 4) || upper.centerX() >= nextLeft) return null
+            return RaisedInk(base, upper, edges)
         }
     }
 }
