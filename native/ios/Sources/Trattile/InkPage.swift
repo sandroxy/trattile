@@ -63,7 +63,10 @@ public enum InkBrush: CaseIterable {
 
     @available(iOS 17, *)
     static var version: PKContentVersion {
+        // Xcode 26 ships a PencilKit SDK without the stroke render state version.
+        #if compiler(>=6.4)
         if #available(iOS 27, *) { return .version5 }
+        #endif
         if #available(iOS 26, *) { return .version4 }
         if #available(iOS 17.5, *) { return .version3 }
         return .version2

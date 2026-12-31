@@ -22,9 +22,13 @@ public struct InkLine: Sendable {
         image = crop.image
         requiresLayoutReview = crop.review
         isSparse = crop.sparse
+        #if compiler(>=6.4)
         if allowWholeStrokes, #available(iOS 27, *) {
             drawing = snapshot.wholeStrokes(in: region)
         } else { drawing = nil }
+        #else
+        drawing = nil
+        #endif
     }
 
     static func crop(_ image: UIImage) throws -> (image: UIImage, review: Bool, sparse: Bool) {
